@@ -75,6 +75,15 @@ function idsDaMensagem(m: any): string[] {
 }
 
 /* ================= configurações ================= */
+// "adm"/"mediador" soltos NÃO contam ("ta ai adm a chave" é só falar com o adm); só chamado de verdade
+const DUVIDA_FRASES = "dúvida,duvida,não entendi,nao entendi,n entendi,ajuda,help,me explica,como funciona,como faz,como faço,como faco,o que faço,oq faço,oq faco,"
+    + "cadê o med,cade o med,cadê o adm,cade o adm,cadê o mediador,cade o mediador,cadê adm,cade adm,chama o adm,chama o med,chama adm,"
+    + "adm vem,vem adm,adm aqui,adm ajuda,mediador vem,vem mediador,mediador aqui,alguém sabe,alguem sabe,sabe se";
+// listas padrão antigas: se a pessoa nunca mexeu, troca pela nova ao iniciar
+const DUVIDA_FRASES_ANTIGAS = [
+    "dúvida,duvida,não entendi,nao entendi,n entendi,ajuda,help,me explica,como funciona,como faz,como faço,como faco,o que faço,oq faço,oq faco,mediador,adm,cadê o med,cade o med,cadê o adm,cade o adm,cadê o mediador,cade o mediador,chama o adm,chama o med,alguém sabe,alguem sabe,sabe se",
+    "dúvida,duvida,não entendi,nao entendi,n entendi,ajuda,help,me explica,como funciona,como faz,como faço,como faco,o que faço,oq faço,oq faco,mediador,cadê o med,cade o med,cadê o adm,cade o adm,cadê o mediador,cade o mediador,chama o adm,chama o med,alguém sabe,alguem sabe,sabe se"
+];
 const settings = definePluginSettings({
     palavras: {
         type: OptionType.STRING,
@@ -120,7 +129,7 @@ const settings = definePluginSettings({
     duvidaFrases: {
         type: OptionType.STRING,
         description: "DÚVIDA: se tiver isso em qualquer parte da mensagem é dúvida",
-        default: "dúvida,duvida,não entendi,nao entendi,n entendi,ajuda,help,me explica,como funciona,como faz,como faço,como faco,o que faço,oq faço,oq faco,mediador,adm,cadê o med,cade o med,cadê o adm,cade o adm,cadê o mediador,cade o mediador,chama o adm,chama o med,alguém sabe,alguem sabe,sabe se"
+        default: DUVIDA_FRASES
     },
     palavrasReembolso: {
         type: OptionType.STRING,
@@ -1289,6 +1298,8 @@ export default definePlugin({
     },
 
     async start() {
+        // atualiza a lista de dúvida de quem nunca mexeu nela
+        if (DUVIDA_FRASES_ANTIGAS.includes(settings.store.duvidaFrases)) settings.store.duvidaFrases = DUVIDA_FRASES;
         try {
             analises = (await DataStore.get<Analise[]>(STORE_KEY)) ?? [];
             tickets = (await DataStore.get<Ticket[]>(TICKET_KEY)) ?? [];
