@@ -152,11 +152,6 @@ const settings = definePluginSettings({
         description: "Mostrar botão 'QR Pix' embaixo de mensagens com chave pix na fila",
         default: true
     },
-    qrComValor: {
-        type: OptionType.BOOLEAN,
-        description: "QR Pix já com o valor da aposta (tirado do nome do canal). Desligado = valor livre",
-        default: false
-    },
     tempoAlerta: {
         type: OptionType.NUMBER,
         description: "Mostrar '!' quando a fila ficar sem resposta por (minutos)",
@@ -422,48 +417,127 @@ function fecharQr() {
     popupQr = null;
 }
 
-function abrirQr(chave: Chave, nome: string, valor?: number) {
+const reais = (v: number) => v.toFixed(2).replace(".", ",");
+
+/** "4" "4,5" "4,50" "4.50" "R$ 1.250,00" -> número; vazio/0 -> undefined (valor livre) */
+function lerValor(s: string): number | undefined {
+    let t = s.replace(/[^\d,.]/g, "");
+    if (t.includes(",")) t = t.replace(/\./g, "").replace(",", ".");
+    const v = parseFloat(t);
+    return isFinite(v) && v > 0 ? Math.round(v * 100) / 100 : undefined;
+}
+
+const TIPO_ICONE: Record<string, string> = { "e-mail": "✉", "aleatória": "🔑", cpf: "🪪", celular: "📱" };
+
+function abrirQr(chave: Chave, nome: string, valorFila: number | undefined, canalNome: string) {
     fecharQr();
-    const codigo = pixCopiaECola(chave.valor!, nome, valor);
-    const qr = qrcode(0, "M");
-    qr.addData(codigo);
-    qr.make();
+    let valor = valorFila;
+    let codigo = "";
 
     const fundo = el("div", "pm-qr-fundo") as HTMLDivElement;
     fundo.onclick = ev => { if (ev.target === fundo) fecharQr(); };
-    const caixa = el("div", "pm-qr");
+    fundo.tabIndex = -1;
+    fundo.onkeydown = ev => { if (ev.key === "Escape") fecharQr(); };
+
+    const card = el("div", "pm-qr");
+
+    // topo
+    const topo = el("div", "pm-qr-topo");
+    const marca = el("div", "pm-qr-marca");
+    marca.append(el("span", "pm-qr-losango"), el("span", undefined, "Pix"));
+    const sub = el("div", "pm-qr-sub", canalNome ? `Fila ${canalNome.replace(/^[^\p{L}\p{N}]+/u, "")}` : "Pagamento");
+    const x = el("button", "pm-qr-x", "✕");
+    x.onclick = fecharQr;
+    const esq = el("div");
+    esq.append(marca, sub);
+    topo.append(esq, x);
+
+    // valor (editável)
+    const caixaValor = el("div", "pm-qr-valor");
+    caixaValor.append(el("span", "pm-qr-rs", "R$"));
+    const input = el("input", "pm-qr-input") as HTMLInputElement;
+    input.inputMode = "decimal";
+    input.placeholder = "livre";
+    input.value = valor ? reais(valor) : "";
+    caixaValor.append(input);
+
+    const chips = el("div", "pm-qr-chips");
+    const chip = (txt: string, fn: () => void, title?: string) => {
+        const c = el("button", "pm-qr-chip", txt);
+        if (title) c.title = title;
+        c.onclick = fn;
+        chips.append(c);
+        return c;
+    };
+    const definir = (v: number | undefined) => { valor = v; input.value = v ? reais(v) : ""; gerar(); };
+    if (valorFila) chip(`Valor da fila · ${reais(valorFila)}`, () => definir(valorFila));
+    chip("− 1", () => definir(Math.max(0, (valor ?? 0) - 1) || undefined));
+    chip("+ 1", () => definir((valor ?? 0) + 1));
+    chip("Livre", () => definir(undefined), "QR sem valor: quem paga digita no app");
+
+    // QR
+    const moldura = el("div", "pm-qr-moldura");
     const img = el("img") as HTMLImageElement;
-    img.src = qr.createDataURL(6, 2);
-    img.alt = "QR Pix";
-    const info = el("div", "pm-qr-info", `${chave.tipo}: ${chave.valor}${valor ? ` · R$ ${valor.toFixed(2).replace(".", ",")}` : " · valor livre"}`);
-    const bts = el("div", "pm-qr-bts");
-    const copiar = el("button", undefined, "Copiar Pix Copia e Cola");
-    copiar.onclick = () => navigator.clipboard.writeText(codigo).then(() => {
-        copiar.textContent = "✓ Copiado"; setTimeout(() => copiar.textContent = "Copiar Pix Copia e Cola", 1500);
+    img.alt = "QR Code Pix";
+    moldura.append(img);
+    const legenda = el("div", "pm-qr-legenda");
+
+    // chave
+    const chaveBox = el("button", "pm-qr-chave");
+    chaveBox.title = "Copiar só a chave";
+    chaveBox.append(el("span", "pm-qr-chave-ic", TIPO_ICONE[chave.tipo] ?? "🔑"),
+        el("span", "pm-qr-chave-txt", chave.valor!), el("span", "pm-qr-chave-tipo", chave.tipo));
+    chaveBox.onclick = () => navigator.clipboard.writeText(chave.valor!).then(() => {
+        chaveBox.classList.add("pm-ok"); setTimeout(() => chaveBox.classList.remove("pm-ok"), 1200);
     });
-    const fechar = el("button", undefined, "Fechar");
-    fechar.onclick = fecharQr;
-    bts.append(copiar, fechar);
-    caixa.append(el("div", "pm-qr-titulo", "Pix"), img, info,
-        el("div", "pm-qr-aviso", "Confira o nome do recebedor no app do banco antes de pagar."), bts);
-    fundo.append(caixa);
+
+    // botão principal
+    const copiar = el("button", "pm-qr-copiar", "Copiar Pix Copia e Cola");
+    copiar.onclick = () => navigator.clipboard.writeText(codigo).then(() => {
+        copiar.textContent = "✓ Copiado!"; copiar.classList.add("pm-ok");
+        setTimeout(() => { copiar.textContent = "Copiar Pix Copia e Cola"; copiar.classList.remove("pm-ok"); }, 1500);
+    });
+
+    const aviso = el("div", "pm-qr-aviso", "Confira o nome do recebedor no app do banco antes de confirmar.");
+
+    function gerar() {
+        codigo = pixCopiaECola(chave.valor!, nome, valor);
+        const qr = qrcode(0, "M");
+        qr.addData(codigo);
+        qr.make();
+        img.src = qr.createDataURL(8, 0);
+        img.classList.remove("pm-qr-pisca"); void img.offsetWidth; img.classList.add("pm-qr-pisca");
+        legenda.textContent = valor ? `R$ ${reais(valor)}` : "Valor livre";
+        legenda.classList.toggle("pm-livre", !valor);
+    }
+
+    let t: ReturnType<typeof setTimeout> | null = null;
+    input.oninput = () => {
+        if (t) clearTimeout(t);
+        t = setTimeout(() => { valor = lerValor(input.value); gerar(); }, 250);
+    };
+    input.onblur = () => { input.value = valor ? reais(valor) : ""; };
+    input.onkeydown = ev => { if (ev.key === "Enter") input.blur(); ev.stopPropagation(); };
+
+    card.append(topo, caixaValor, chips, moldura, legenda, chaveBox, copiar, aviso);
+    fundo.append(card);
     document.body.append(fundo);
     popupQr = fundo;
-    log(`QR pix gerado (${chave.tipo})`);
+    gerar();
+    fundo.focus();
+    log(`QR pix aberto (${chave.tipo})`);
 }
 
 function BotaoQr({ message, chave }: { message: any; chave: Chave; }) {
     const canal: any = ChannelStore.getChannel(message.channel_id);
     const nome = message.author?.bot ? "" : (message.author?.globalName ?? message.author?.username ?? "");
     const clicar = () => {
+        // valor da fila: o "R$ 3,20" da embed do bot; senão o valor no nome do canal
         let valor: number | undefined;
-        if (settings.store.qrComValor) {
-            // mensagem do bot com "R$ 3,20" -> usa esse; senão o valor do nome do canal
-            const doBot = message.author?.bot ? textoDasEmbeds(message).match(/R\$\s*(\d+(?:\.\d{3})*),(\d{2})/) : null;
-            const v = doBot ? [, doBot[1].replace(/\./g, ""), doBot[2]] : canal?.name?.match(VALOR_RE);
-            if (v) valor = parseFloat(`${v[1]}.${v[2]}`);
-        }
-        abrirQr(chave, nome, valor);
+        const doBot = message.author?.bot ? textoDasEmbeds(message).match(/R\$\s*(\d+(?:\.\d{3})*),(\d{2})/) : null;
+        const v = doBot ? [, doBot[1].replace(/\./g, ""), doBot[2]] : canal?.name?.match(VALOR_RE);
+        if (v) valor = parseFloat(`${v[1]}.${v[2]}`) || undefined;
+        abrirQr(chave, nome, valor, canal?.name ?? "");
     };
     return React.createElement("button", { className: "pm-vitoria pm-qrbt", onClick: clicar }, "▦ QR Pix");
 }
@@ -1114,15 +1188,59 @@ const CSS = `
 .pm-vitoria:disabled { opacity: .6; cursor: default; }
 .pm-qrbt { color: #00a8fc; border-color: #00a8fc; }
 .pm-qrbt:hover { background: #00a8fc22 !important; }
-.pm-qr-fundo { position: fixed; inset: 0; z-index: 10000; background: #000a; display: flex; align-items: center; justify-content: center; }
-.pm-qr { background: #fff; color: #111; border-radius: 12px; padding: 14px; width: 260px; text-align: center; font-family: var(--font-primary, sans-serif); }
-.pm-qr-titulo { font-weight: 800; font-size: 16px; color: #32bcad; margin-bottom: 6px; }
-.pm-qr img { width: 220px; height: 220px; image-rendering: pixelated; }
-.pm-qr-info { font-size: 11px; color: #333; word-break: break-all; margin-top: 6px; }
-.pm-qr-aviso { font-size: 10px; color: #888; margin-top: 4px; }
-.pm-qr-bts { display: flex; gap: 6px; margin-top: 10px; }
-.pm-qr-bts button { flex: 1; border: 0; border-radius: 6px; padding: 6px; font-size: 11px; font-weight: 700; cursor: pointer; background: #32bcad; color: #fff; }
-.pm-qr-bts button:last-child { flex: 0 0 auto; background: #ddd; color: #333; }
+/* ---- janela do QR Pix ---- */
+.pm-qr-fundo { position: fixed; inset: 0; z-index: 10000; background: rgb(0 0 0 / .65); backdrop-filter: blur(3px);
+  display: flex; align-items: center; justify-content: center; outline: none; animation: pm-fade .15s ease-out; }
+.pm-qr { --pix: #32bcad; width: 300px; padding: 16px; border-radius: 18px; color: #f2f3f5;
+  background: linear-gradient(165deg, #1f2b2b 0%, #18191c 45%, #111214 100%);
+  border: 1px solid rgb(50 188 173 / .35); box-shadow: 0 20px 60px rgb(0 0 0 / .6), 0 0 0 1px rgb(255 255 255 / .03) inset;
+  font-family: var(--font-primary, sans-serif); animation: pm-sobe .18s cubic-bezier(.2,.9,.3,1.2); }
+.pm-qr-topo { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 12px; }
+.pm-qr-marca { display: flex; align-items: center; gap: 7px; font-size: 18px; font-weight: 800; letter-spacing: .2px; color: var(--pix); }
+.pm-qr-losango { width: 12px; height: 12px; background: var(--pix); border-radius: 3px; transform: rotate(45deg);
+  box-shadow: 0 0 12px rgb(50 188 173 / .7); }
+.pm-qr-sub { font-size: 11px; color: #949ba4; margin-top: 2px; max-width: 220px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pm-qr-x { background: rgb(255 255 255 / .06); border: 0; color: #b5bac1; width: 26px; height: 26px; border-radius: 50%; cursor: pointer; font-size: 12px; }
+.pm-qr-x:hover { background: rgb(255 255 255 / .12); color: #fff; }
+
+.pm-qr-valor { display: flex; align-items: baseline; gap: 6px; padding: 8px 12px; border-radius: 12px;
+  background: rgb(0 0 0 / .35); border: 1px solid rgb(255 255 255 / .08); transition: border-color .15s; }
+.pm-qr-valor:focus-within { border-color: var(--pix); box-shadow: 0 0 0 3px rgb(50 188 173 / .15); }
+.pm-qr-rs { font-size: 16px; font-weight: 700; color: var(--pix); }
+.pm-qr-input { flex: 1; min-width: 0; background: transparent; border: 0; outline: none; color: #fff;
+  font-size: 28px; font-weight: 800; font-variant-numeric: tabular-nums; font-family: inherit; }
+.pm-qr-input::placeholder { color: #4e5058; font-weight: 600; font-size: 20px; }
+
+.pm-qr-chips { display: flex; flex-wrap: wrap; gap: 5px; margin: 8px 0 12px; }
+.pm-qr-chip { background: rgb(255 255 255 / .06); border: 1px solid rgb(255 255 255 / .08); color: #dbdee1; border-radius: 99px;
+  padding: 3px 9px; font-size: 11px; font-weight: 600; cursor: pointer; transition: background .12s, border-color .12s; }
+.pm-qr-chip:hover { background: rgb(50 188 173 / .15); border-color: rgb(50 188 173 / .5); color: #fff; }
+.pm-qr-chip:first-child { color: var(--pix); }
+
+.pm-qr-moldura { background: #fff; border-radius: 14px; padding: 12px; display: flex; justify-content: center;
+  box-shadow: 0 6px 24px rgb(50 188 173 / .18); }
+.pm-qr-moldura img { width: 236px; height: 236px; image-rendering: pixelated; display: block; }
+.pm-qr-pisca { animation: pm-fade .2s ease-out; }
+.pm-qr-legenda { text-align: center; font-size: 20px; font-weight: 800; margin: 10px 0 8px; font-variant-numeric: tabular-nums; }
+.pm-qr-legenda.pm-livre { font-size: 13px; font-weight: 600; color: #949ba4; }
+
+.pm-qr-chave { width: 100%; display: flex; align-items: center; gap: 8px; text-align: left; cursor: pointer;
+  background: rgb(0 0 0 / .3); border: 1px dashed rgb(255 255 255 / .12); border-radius: 10px; padding: 7px 10px; color: #dbdee1; }
+.pm-qr-chave:hover { border-color: rgb(50 188 173 / .6); }
+.pm-qr-chave.pm-ok { border-color: #23a55a; border-style: solid; }
+.pm-qr-chave-ic { font-size: 14px; }
+.pm-qr-chave-txt { flex: 1; min-width: 0; font-family: var(--font-code, monospace); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pm-qr-chave-tipo { font-size: 9px; text-transform: uppercase; letter-spacing: .5px; color: #80848e; }
+
+.pm-qr-copiar { width: 100%; margin-top: 10px; padding: 10px; border: 0; border-radius: 10px; cursor: pointer;
+  background: linear-gradient(180deg, #3fd1c1, #2aa597); color: #062420; font-size: 13px; font-weight: 800;
+  box-shadow: 0 4px 14px rgb(50 188 173 / .35); transition: transform .08s, filter .12s; }
+.pm-qr-copiar:hover { filter: brightness(1.08); }
+.pm-qr-copiar:active { transform: scale(.98); }
+.pm-qr-copiar.pm-ok { background: linear-gradient(180deg, #2dc770, #1f9c55); color: #fff; }
+.pm-qr-aviso { font-size: 10px; color: #6d6f78; text-align: center; margin-top: 8px; }
+@keyframes pm-fade { from { opacity: 0; } }
+@keyframes pm-sobe { from { opacity: 0; transform: translateY(8px) scale(.97); } }
 `;
 
 /* ================= plugin ================= */
@@ -1130,6 +1248,8 @@ export default definePlugin({
     name: "PainelMediador",
     description: "Etiquetas nas filas (análise, dúvida, reembolso, RV, PIX, prazo de pagar), painel de análises e tickets",
     authors: [{ name: "voce", id: 0n }],
+    // já vem ligado para quem instalar pelo INSTALAR-PAINEL.bat
+    enabledByDefault: true,
     settings,
 
     // botão direito no jogador (nome, avatar ou perfil) -> Marcar como golpe
