@@ -200,6 +200,7 @@ interface Ticket {
 
 interface Fila {
     duvida?: number;
+    duvidaTxt?: string;                              // mensagem que virou dúvida (aparece no mouse)
     reembolso?: number;
     rv?: number;
     pix?: string;                                    // "1/2"
@@ -764,7 +765,15 @@ function processarFila(m: any) {
     const texto: string = textoComEncaminhadas(m);
     if (texto) {
         // pergunta marcando você/um cargo conta; pergunta marcando outro jogador é papo entre eles
-        if (ehPergunta(texto) && !falandoComJogador(m)) { f.duvida ??= agora; mudou = true; }
+        if (ehPergunta(texto) && !falandoComJogador(m)) {
+            if (!f.duvida) {
+                f.duvida = agora;
+                const quem = autor.globalName ?? autor.global_name ?? autor.username;
+                f.duvidaTxt = `${quem}: "${texto.replace(/\s+/g, " ").slice(0, 80)}" (${hora(agora)})`;
+                log(`#${canal?.name}: dúvida -> ${f.duvidaTxt}`);
+            }
+            mudou = true;
+        }
         if (temPalavra(texto, settings.store.palavrasReembolso, "inicio")) { f.reembolso = agora; mudou = true; }
         if (temPalavra(texto, settings.store.palavrasRv)) { f.rv = agora; mudou = true; }
     }
@@ -855,7 +864,7 @@ function etiquetasDoCanal(id: string): Etiqueta[] {
         }
         if (f.pix) out.push({ k: "pix", txt: `PIX ${f.pix}`, cls: "pm-tag-pix" });
         if (f.reembolso) out.push({ k: "reembolso", txt: "REEMBOLSO", cls: "pm-tag-reembolso" });
-        if (f.duvida) out.push({ k: "duvida", txt: "DÚVIDA", cls: "pm-tag-duvida" });
+        if (f.duvida) out.push({ k: "duvida", txt: "DÚVIDA", cls: "pm-tag-duvida", dica: f.duvidaTxt ? `Dúvida de ${f.duvidaTxt}` : undefined });
         if (f.rv) out.push({ k: "rv", txt: "RV", cls: "pm-tag-rv" });
     }
     return out;
