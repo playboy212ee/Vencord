@@ -1,0 +1,1250 @@
+/*
+ * Painel do Mediador (userplugin para Vencord)
+ *
+ * Etiquetas ao lado do canal da fila:
+ *   ANÁLISE / SS / VENCEDOR  - embed "Call criada" do bot + botões do painel
+ *   DÚVIDA                   - jogador fez pergunta (some quando você responde)
+ *   REEMBOLSO                - jogador falou em reembolso
+ *   RV                       - jogador digitou "rv"
+ *   PIX 1/2                  - bot confirmou só um pagamento
+ *   PAGAR EM m:ss            - jogador mandou histórico (print) + chave pix; conta o prazo.
+ *                              Para se o outro jogador pedir tela/meet/call.
+ * Clicar numa etiqueta (menos ANÁLISE) apaga ela.
+ *
+ * Painel no canto direito: análises pendentes (em ordem) e tickets onde te marcaram.
+ * Botão "Setar vitória (.v)" embaixo de prints na fila: responde a mensagem com ".v".
+ */
+
+import { NavContextMenuPatchCallback } from "@api/ContextMenu";
+import * as DataStore from "@api/DataStore";
+import { definePluginSettings } from "@api/Settings";
+import { sendMessage } from "@utils/discord";
+import definePlugin, { OptionType } from "@utils/types";
+// biblioteca de QR code (qrcode-generator, MIT, copiada para esta pasta)
+// @ts-ignore
+import qrcode from "./qrcode.js";
+import { ChannelStore, GuildMemberStore, Menu, NavigationRouter, React, SelectedChannelStore, UserStore } from "@webpack/common";
+
+const TAG = "[PainelMediador]";
+const STORE_KEY = "PainelMediador_analises";
+const TICKET_KEY = "PainelMediador_tickets";
+const FILA_KEY = "PainelMediador_filas";
+const GOLPE_KEY = "PainelMediador_golpistas";
+
+// jogadores marcados como golpe (só no seu PC)
+let golpistas: Record<string, { nome: string; quando: number; }> = {};
+
+function alternarGolpe(user: any) {
+    if (!user?.id) return;
+    if (golpistas[user.id]) {
+        delete golpistas[user.id];
+        log(`desmarcado golpe: ${user.username}`);
+    } else {
+        golpistas[user.id] = { nome: user.globalName ?? user.username ?? user.id, quando: Date.now() };
+        log(`marcado golpe: ${user.username}`);
+    }
+    DataStore.set(GOLPE_KEY, golpistas).catch(e => log("erro ao salvar golpistas", e));
+    // atualiza filas abertas onde esse jogador já foi visto
+    for (const f of Object.values(filas)) {
+        if (!f.vistos?.includes(user.id)) continue;
+        f.golpe = (f.vistos ?? []).filter(id => golpistas[id]);
+        if (!f.golpe.length) delete f.golpe;
+    }
+    salvarFilas(); agendarMarcacao();
+}
+
+const menuGolpe: NavContextMenuPatchCallback = (children, { user }: any) => {
+    if (!user || user.bot || user.id === UserStore.getCurrentUser()?.id) return;
+    const marcado = !!golpistas[user.id];
+    children.push(React.createElement(Menu.MenuItem, {
+        id: "pm-golpe",
+        label: marcado ? "✓ Desmarcar golpe" : "⚠ Marcar como golpe",
+        color: marcado ? undefined : "danger",
+        action: () => alternarGolpe(user)
+    }));
+};
+
+// ids de jogadores na mensagem: autor, menções e <@id> dentro da embed
+function idsDaMensagem(m: any): string[] {
+    const ids = new Set<string>();
+    if (m.author?.id && !m.author.bot) ids.add(m.author.id);
+    for (const u of m.mentions ?? []) ids.add(u?.id ?? u);
+    const txt = (m.content ?? "") + "\n" + textoDasEmbeds(m) + "\n" + textoDosComponentes(m.components).join("\n");
+    for (const x of txt.matchAll(/<@!?(\d{15,})>/g)) ids.add(x[1]);
+    return [...ids];
+}
+
+/* ================= configurações ================= */
+const settings = definePluginSettings({
+    palavras: {
+        type: OptionType.STRING,
+        description: "Texto da embed do bot que conta como pedido de análise (separado por vírgula)",
+        default: "call criada"
+    },
+    somenteEmbed: {
+        type: OptionType.BOOLEAN,
+        description: "Análise: só procurar o texto dentro da embed/painel do bot",
+        default: true
+    },
+    somenteBot: {
+        type: OptionType.BOOLEAN,
+        description: "Análise: só contar mensagens do bot com o nome abaixo",
+        default: false
+    },
+    nomeDoBot: {
+        type: OptionType.STRING,
+        description: "Nome (ou parte) do bot, usado se a opção acima estiver ligada",
+        default: "Duck AutoMed"
+    },
+    palavrasConcluir: {
+        type: OptionType.STRING,
+        description: "Texto que fecha a análise do canal automaticamente (vazio = só no botão)",
+        default: ""
+    },
+
+    filaPalavras: {
+        type: OptionType.STRING,
+        description: "Nomes de canal que contam como fila, além dos que têm valor (ex: 2-00-811)",
+        default: "pagar"
+    },
+    tempoPagar: {
+        type: OptionType.NUMBER,
+        description: "Prazo para pagar depois de histórico + chave pix (minutos)",
+        default: 3
+    },
+    duvidaComeco: {
+        type: OptionType.STRING,
+        description: "DÚVIDA: frase que COMEÇA com isso é pergunta (mesmo sem '?')",
+        default: "como,quando,onde,qual,quais,quanto,quantos,quem,porque,por que,pq,pode,posso,consigo,preciso,precisa,devo,tem como,tem que,vai ser,vai ter,é pra,e pra,é pa,e pa,da pra,dá pra,o que,oq,que horas,faço o que,faco o que,ja pode,já pode,ja posso,já posso,e agora,mano como,mn como"
+    },
+    duvidaFrases: {
+        type: OptionType.STRING,
+        description: "DÚVIDA: se tiver isso em qualquer parte da mensagem é dúvida",
+        default: "dúvida,duvida,não entendi,nao entendi,n entendi,ajuda,help,me explica,como funciona,como faz,como faço,como faco,o que faço,oq faço,oq faco,mediador,adm,cadê o med,cade o med,cadê o adm,cade o adm,cadê o mediador,cade o mediador,chama o adm,chama o med,alguém sabe,alguem sabe,sabe se"
+    },
+    palavrasReembolso: {
+        type: OptionType.STRING,
+        description: "Começo de palavras que marcam REEMBOLSO",
+        default: "reembols,estorn,devolve"
+    },
+    palavrasRv: {
+        type: OptionType.STRING,
+        description: "Palavras que marcam RV",
+        default: "rv,revanche"
+    },
+    palavrasParar: {
+        type: OptionType.STRING,
+        description: "Se o OUTRO jogador falar isso, o tempo de pagar para",
+        default: "tela,telas,meet,call,análise,analise,paguei,pago,comprovante"
+    },
+    botaoVitoria: {
+        type: OptionType.BOOLEAN,
+        description: "Mostrar botão 'Setar vitória' embaixo de prints na fila",
+        default: true
+    },
+    textoVitoria: {
+        type: OptionType.STRING,
+        description: "Comando que o botão 'Setar vitória' responde",
+        default: ".v"
+    },
+    botaoQr: {
+        type: OptionType.BOOLEAN,
+        description: "Mostrar botão 'QR Pix' embaixo de mensagens com chave pix na fila",
+        default: true
+    },
+    qrComValor: {
+        type: OptionType.BOOLEAN,
+        description: "QR Pix já com o valor da aposta (tirado do nome do canal). Desligado = valor livre",
+        default: false
+    },
+    tempoAlerta: {
+        type: OptionType.NUMBER,
+        description: "Mostrar '!' quando a fila ficar sem resposta por (minutos)",
+        default: 5
+    },
+
+    tickets: {
+        type: OptionType.BOOLEAN,
+        description: "Mostrar tickets onde te marcaram",
+        default: true
+    },
+    ticketCargos: {
+        type: OptionType.BOOLEAN,
+        description: "Tickets: contar também quando marcarem um cargo seu",
+        default: true
+    },
+    ticketPalavras: {
+        type: OptionType.STRING,
+        description: "Nomes de canal que contam como ticket (separados por vírgula)",
+        default: "ticket,suporte,reembolso,revisar,gestão,gestao"
+    }
+});
+
+/* ================= tipos e estado ================= */
+type Status = "pendente" | "ss" | "vencedor";
+
+interface Analise {
+    channelId: string;
+    guildId?: string;
+    messageId: string;
+    canal: string;
+    pedidaEm: number;
+    link?: string;
+    pedidoPor?: string;
+    status?: Status;
+}
+
+interface Ticket {
+    channelId: string;
+    guildId?: string;
+    messageId: string;
+    canal: string;
+    motivo?: string;
+    hora: number;
+}
+
+interface Fila {
+    duvida?: number;
+    reembolso?: number;
+    rv?: number;
+    pix?: string;                                    // "1/2"
+    pixDesde?: number;
+    resp?: number;                                   // última vez que você falou no canal
+    vistos?: string[];                               // jogadores que apareceram na fila
+    golpe?: string[];                                // desses, os marcados como golpe
+    golpeOculto?: boolean;                           // você apagou o aviso nessa fila
+    nome?: string;                                   // nome do canal quando a partida começou
+    hist: Record<string, { img?: number; chave?: number; chaveTxt?: string; }>;
+    timer?: { inicio: number; autor: string; parado?: number; motivo?: string; };
+}
+
+let analises: Analise[] = [];
+let tickets: Ticket[] = [];
+let filas: Record<string, Fila> = {};
+
+let raiz: HTMLDivElement | null = null;
+let estilo: HTMLStyleElement | null = null;
+let observer: MutationObserver | null = null;
+let verificador: ReturnType<typeof setInterval> | null = null;
+let relogio: ReturnType<typeof setInterval> | null = null;
+let agendado = false;
+const logs: string[] = [];
+
+/* ================= log ================= */
+function log(msg: string, err?: unknown) {
+    const linha = `${new Date().toLocaleTimeString("pt-BR")} ${msg}${err ? " :: " + ((err as any)?.stack ?? String(err)) : ""}`;
+    logs.push(linha);
+    if (logs.length > 150) logs.shift();
+    if (err) console.error(TAG, msg, err); else console.log(TAG, msg);
+}
+
+function seguro<T extends (...a: any[]) => any>(nome: string, fn: T): T {
+    return ((...a: any[]) => {
+        try { return fn(...a); } catch (e) { log(`erro em ${nome}`, e); }
+    }) as T;
+}
+
+/* ================= helpers de texto ================= */
+const lista = (s: string) => s.split(",").map(p => p.trim().toLowerCase()).filter(Boolean);
+const escapar = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** "palavra": palavra inteira; "inicio": começo de palavra (reembols -> reembolso/reembolsa) */
+function temPalavra(texto: string, palavras: string, modo: "palavra" | "inicio" = "palavra"): boolean {
+    const t = texto.toLowerCase();
+    return lista(palavras).some(p => {
+        if (!/[\p{L}\p{N}]/u.test(p)) return t.includes(p); // ex: "?"
+        const fim = modo === "palavra" ? "(?![\\p{L}\\p{N}])" : "";
+        return new RegExp(`(?<![\\p{L}\\p{N}])${escapar(p)}${fim}`, "u").test(t);
+    });
+}
+
+const limparTexto = (s: string) => s.toLowerCase()
+    .replace(/<a?:\w+:\d+>|<@[!&]?\d+>|<#\d+>|https?:\/\/\S+/g, " ")
+    .replace(/[^\p{L}\p{N}?\s]/gu, " ")
+    .replace(/\s+/g, " ").trim();
+
+// conversa entre jogadores (não conta como dúvida pro mediador)
+const PAPO_JOGADOR = "rv,revanche,bora,go,gg,joga,jogar,x1,x2,2v2,1v1,entra,entrou,vem,vamo,vamos,aceita,topa,pronto,cadê,cade,paga,pagou,manda";
+
+/**
+ * Dúvida = pergunta para o mediador, mesmo sem "?".
+ * - frase forte em qualquer lugar ("não entendi", "como funciona", "mediador", "cadê o adm") -> dúvida
+ * - começa com palavra de pergunta ("como", "pode", "qual"...) e tem 2+ palavras -> dúvida
+ * - termina com "?" e tem 3+ palavras, sem ser papo de jogador ("rv?", "bora?") -> dúvida
+ */
+function ehPergunta(texto: string): boolean {
+    const t = limparTexto(texto);
+    if (!t) return false;
+    if (temPalavra(t, settings.store.duvidaFrases)) return true;
+
+    const frases = texto.split(/[.!\n]+/).map(limparTexto).filter(Boolean);
+    const inicio = lista(settings.store.duvidaComeco);
+    const palavras = (f: string) => f.replace(/\?/g, " ").trim().split(/\s+/).filter(Boolean).length;
+    if (frases.some(f => palavras(f) >= 2 && inicio.some(p => f.startsWith(p + " ") || f.startsWith(p + "?")))) return true;
+
+    return frases.some(f => f.includes("?") && palavras(f) >= 3 && !temPalavra(f, PAPO_JOGADOR));
+}
+
+/** a mensagem é falando com outro jogador? (marca alguém ou responde a mensagem de outro jogador) */
+function falandoComJogador(m: any): boolean {
+    const eu = UserStore.getCurrentUser()?.id;
+    const outro = (u: any) => u && !u.bot && u.id !== eu && u.id !== m.author?.id;
+    if ((m.mentions ?? []).some(outro)) return true;
+    return outro(m.referenced_message?.author);
+}
+
+function textoDasEmbeds(m: any): string {
+    const partes: string[] = [];
+    for (const e of m.embeds ?? []) {
+        partes.push(e.title, e.rawTitle, e.description, e.rawDescription, e.author?.name, e.footer?.text);
+        for (const f of e.fields ?? []) partes.push(f.name, f.value, f.rawName, f.rawValue);
+    }
+    return partes.filter(Boolean).join("\n");
+}
+
+function textoDosComponentes(lst: any[] | undefined, partes: string[] = []): string[] {
+    for (const c of lst ?? []) {
+        if (!c || typeof c !== "object") continue;
+        for (const k of ["content", "label", "title", "description", "placeholder"])
+            if (typeof c[k] === "string") partes.push(c[k]);
+        textoDosComponentes(c.components, partes);
+        if (c.accessory) textoDosComponentes([c.accessory], partes);
+    }
+    return partes;
+}
+
+function textoDaMensagem(m: any, soEmbed = settings.store.somenteEmbed): string {
+    const partes = [textoDasEmbeds(m), ...textoDosComponentes(m.components)];
+    if (!soEmbed) partes.unshift(m.content ?? "");
+    return partes.filter(Boolean).join("\n");
+}
+
+function temImagem(m: any): boolean {
+    const anexos = m.attachments ?? [];
+    if (anexos.some((a: any) => (a.content_type ?? a.contentType ?? "").startsWith("image")
+        || /\.(png|jpe?g|webp|gif|heic)(\?|$)/i.test(a.filename ?? a.url ?? ""))) return true;
+    return (m.embeds ?? []).some((e: any) => e.type === "image");
+}
+
+// chave pix: e-mail, CPF, CNPJ, celular ou chave aleatória
+function cpfValido(d: string): boolean {
+    if (d.length !== 11 || /^(\d)\1+$/.test(d)) return false;
+    const dig = (n: number) => {
+        let s = 0;
+        for (let i = 0; i < n; i++) s += +d[i] * (n + 1 - i);
+        const r = (s * 10) % 11;
+        return r === 10 ? 0 : r;
+    };
+    return dig(9) === +d[9] && dig(10) === +d[10];
+}
+
+function celularValido(d: string): boolean {
+    if (d.length === 13 && d.startsWith("55")) d = d.slice(2);
+    return d.length === 11 && /^[1-9][1-9]9/.test(d);
+}
+
+/**
+ * Chave pix de verdade (retorna o tipo, ou null):
+ * e-mail, chave aleatória, CPF válido (com dígito verificador), celular válido.
+ * Número solto qualquer (ID do jogo, ID da sala, senha) NÃO conta.
+ */
+interface Chave { tipo: string; valor?: string; } // valor no formato do Pix (para o QR)
+
+function extrairChave(texto: string): Chave | null {
+    const t = texto.toLowerCase();
+    const email = t.match(/[\w.+-]+@[\w-]+(\.[\w-]+)*\.[a-z]{2,}/)?.[0];
+    if (email) return { tipo: "e-mail", valor: email };
+    const aleat = t.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/)?.[0];
+    if (aleat) return { tipo: "aleatória", valor: aleat };
+    // mensagem falando de id/sala/senha: números ali são do jogo
+    const ehDoJogo = /(?<![\p{L}])(id|sala|senha|uid|nick|rodada|kill|abate)(?![\p{L}])/u.test(t);
+    const falaPix = /(?<![\p{L}])(pix|chave|cpf|cel|celular|telefone|tel|zap|whats)(?![\p{L}])/u.test(t);
+    // sem o número, a mensagem tem pouco texto? (chave costuma vir sozinha)
+    const curta = (s: string) => t.replace(s, "").replace(/[^\p{L}]/gu, "").length <= 12;
+
+    // CPF: 000.000.000-00 ou 00000000000 (com dígito verificador válido)
+    for (const x of t.matchAll(/(?<![\d.])(\d{3}\.?\d{3}\.?\d{3}-?\d{2})(?![\d.])/g)) {
+        const d = x[1].replace(/\D/g, "");
+        if (cpfValido(d) && !ehDoJogo && (falaPix || curta(x[1]))) return { tipo: "cpf", valor: d };
+    }
+    // celular: (11) 98765-4321 / 11 98765 4321 / 11987654321 / +55...
+    for (const x of t.matchAll(/(?<![\d])((?:\+?55\s?)?\(?\d{2}\)?\s?9\d{4}[-\s]?\d{4})(?![\d])/g)) {
+        const d = x[1].replace(/\D/g, "");
+        if (celularValido(d) && !ehDoJogo && (falaPix || curta(x[1])))
+            return { tipo: "celular", valor: "+55" + (d.length === 13 ? d.slice(2) : d) };
+    }
+    return null;
+}
+
+const chavePix = (texto: string) => extrairChave(texto)?.tipo ?? null;
+
+// texto da mensagem + mensagens encaminhadas dentro dela
+function textoComEncaminhadas(m: any): string {
+    const partes: string[] = [m.content ?? ""];
+    for (const s of m.message_snapshots ?? m.messageSnapshots ?? [])
+        partes.push(s?.message?.content ?? "");
+    return partes.filter(Boolean).join("\n");
+}
+
+/* ---------- Pix Copia e Cola (BR Code do Banco Central) ---------- */
+function crc16(s: string): string {
+    let crc = 0xFFFF;
+    for (let i = 0; i < s.length; i++) {
+        crc ^= s.charCodeAt(i) << 8;
+        for (let b = 0; b < 8; b++) crc = (crc & 0x8000 ? (crc << 1) ^ 0x1021 : crc << 1) & 0xFFFF;
+    }
+    return crc.toString(16).toUpperCase().padStart(4, "0");
+}
+
+const ascii = (s: string, max: number) => s.normalize("NFD").replace(/[̀-ͯ]/g, "")
+    .replace(/[^A-Za-z0-9 ]/g, "").replace(/\s+/g, " ").trim().toUpperCase().slice(0, max);
+
+function pixCopiaECola(chave: string, nome: string, valor?: number): string {
+    const campo = (id: string, v: string) => id + String(v.length).padStart(2, "0") + v;
+    const corpo =
+        campo("00", "01") +
+        campo("26", campo("00", "br.gov.bcb.pix") + campo("01", chave)) +
+        campo("52", "0000") +
+        campo("53", "986") +
+        (valor && valor > 0 ? campo("54", valor.toFixed(2)) : "") +
+        campo("58", "BR") +
+        campo("59", ascii(nome, 25) || "RECEBEDOR") +
+        campo("60", "SAO PAULO") +
+        campo("62", campo("05", "***")) +
+        "6304";
+    return corpo + crc16(corpo);
+}
+
+let popupQr: HTMLDivElement | null = null;
+
+function fecharQr() {
+    popupQr?.remove();
+    popupQr = null;
+}
+
+function abrirQr(chave: Chave, nome: string, valor?: number) {
+    fecharQr();
+    const codigo = pixCopiaECola(chave.valor!, nome, valor);
+    const qr = qrcode(0, "M");
+    qr.addData(codigo);
+    qr.make();
+
+    const fundo = el("div", "pm-qr-fundo") as HTMLDivElement;
+    fundo.onclick = ev => { if (ev.target === fundo) fecharQr(); };
+    const caixa = el("div", "pm-qr");
+    const img = el("img") as HTMLImageElement;
+    img.src = qr.createDataURL(6, 2);
+    img.alt = "QR Pix";
+    const info = el("div", "pm-qr-info", `${chave.tipo}: ${chave.valor}${valor ? ` · R$ ${valor.toFixed(2).replace(".", ",")}` : " · valor livre"}`);
+    const bts = el("div", "pm-qr-bts");
+    const copiar = el("button", undefined, "Copiar Pix Copia e Cola");
+    copiar.onclick = () => navigator.clipboard.writeText(codigo).then(() => {
+        copiar.textContent = "✓ Copiado"; setTimeout(() => copiar.textContent = "Copiar Pix Copia e Cola", 1500);
+    });
+    const fechar = el("button", undefined, "Fechar");
+    fechar.onclick = fecharQr;
+    bts.append(copiar, fechar);
+    caixa.append(el("div", "pm-qr-titulo", "Pix"), img, info,
+        el("div", "pm-qr-aviso", "Confira o nome do recebedor no app do banco antes de pagar."), bts);
+    fundo.append(caixa);
+    document.body.append(fundo);
+    popupQr = fundo;
+    log(`QR pix gerado (${chave.tipo})`);
+}
+
+function BotaoQr({ message, chave }: { message: any; chave: Chave; }) {
+    const canal: any = ChannelStore.getChannel(message.channel_id);
+    const nome = message.author?.bot ? "" : (message.author?.globalName ?? message.author?.username ?? "");
+    const clicar = () => {
+        let valor: number | undefined;
+        if (settings.store.qrComValor) {
+            // mensagem do bot com "R$ 3,20" -> usa esse; senão o valor do nome do canal
+            const doBot = message.author?.bot ? textoDasEmbeds(message).match(/R\$\s*(\d+(?:\.\d{3})*),(\d{2})/) : null;
+            const v = doBot ? [, doBot[1].replace(/\./g, ""), doBot[2]] : canal?.name?.match(VALOR_RE);
+            if (v) valor = parseFloat(`${v[1]}.${v[2]}`);
+        }
+        abrirQr(chave, nome, valor);
+    };
+    return React.createElement("button", { className: "pm-vitoria pm-qrbt", onClick: clicar }, "▦ QR Pix");
+}
+
+function ehDoBot(author: any): boolean {
+    if (!author?.bot) return false;
+    const alvo = settings.store.nomeDoBot.toLowerCase().trim();
+    return !!alvo && [author.username, author.global_name, author.globalName]
+        .filter(Boolean).some((n: string) => n.toLowerCase().includes(alvo));
+}
+
+// "4-00-822" / "pagar-2 00-782" / "pagar-1,50" -> R$ 2,00
+const VALOR_RE = /(\d+)\D{1,3}(\d{2})(?:\D{1,3}\d+)?\D*$/;
+function valorDoCanal(nome: string): string {
+    const m = nome.match(VALOR_RE);
+    return m ? `R$ ${m[1]},${m[2]}` : nome;
+}
+
+// textos que o bot manda em canal de fila (se aparecer, o canal é fila mesmo sem valor no nome)
+const BOT_FILA_RE = /pagamento confirmado|valor da fila|chave pix|call (j[aá] )?criada|a sala foi criada|sala liberada|fila fechada|partida iniciando|vencedor definido|jogadores confirmados/;
+
+function ehFila(canal: any): boolean {
+    const nome: string = (canal?.name ?? "").toLowerCase();
+    if (!nome) return false;
+    if (filas[canal.id]) return true; // o bot já mostrou que é fila
+    if (lista(settings.store.ticketPalavras).some(p => nome.includes(p))) return false;
+    return VALOR_RE.test(nome)
+        || ["pagar", "partida"].some(p => nome.includes(p))
+        || lista(settings.store.filaPalavras).some(p => nome.includes(p));
+}
+
+const ordenadas = () => [...analises].sort((a, b) => a.pedidaEm - b.pedidaEm);
+const hora = (t: number) => new Date(t).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+const mmss = (ms: number) => {
+    const s = Math.max(0, Math.floor(ms / 1000));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+};
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, txt?: string) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (txt != null) e.textContent = txt;
+    return e;
+}
+
+/* ================= salvar ================= */
+async function salvar() {
+    try { await DataStore.set(STORE_KEY, analises); } catch (e) { log("erro ao salvar análises", e); }
+}
+async function salvarTickets() {
+    try { await DataStore.set(TICKET_KEY, tickets); } catch (e) { log("erro ao salvar tickets", e); }
+}
+let salvarFilasT: ReturnType<typeof setTimeout> | null = null;
+function salvarFilas() {
+    if (salvarFilasT) clearTimeout(salvarFilasT);
+    salvarFilasT = setTimeout(() => DataStore.set(FILA_KEY, filas).catch(e => log("erro ao salvar filas", e)), 500);
+}
+
+/* ================= análises ================= */
+const STATUS_TEXTO: Record<Status, string> = { pendente: "ANÁLISE", ss: "SS", vencedor: "VENCEDOR" };
+
+function adicionar(a: Analise) {
+    if (analises.some(x => x.channelId === a.channelId)) return;
+    analises.push(a);
+    log(`análise pedida em #${a.canal}`);
+    salvar(); atualizar();
+}
+
+function concluir(channelId: string) {
+    analises = analises.filter(a => a.channelId !== channelId);
+    salvar(); atualizar();
+}
+
+function mudarStatus(channelId: string, s: Status) {
+    const a = analises.find(x => x.channelId === channelId);
+    if (!a) return;
+    a.status = s;
+    log(`#${a.canal} -> ${s}`);
+    salvar(); atualizar();
+}
+
+function irPara(guildId: string | undefined, channelId: string, messageId?: string) {
+    NavigationRouter.transitionTo(`/channels/${guildId ?? "@me"}/${channelId}${messageId ? "/" + messageId : ""}`);
+}
+
+function linksDaMensagem(m: any): string[] {
+    const links: string[] = [];
+    const varrer = (lst: any[] | undefined) => {
+        for (const c of lst ?? []) {
+            if (!c || typeof c !== "object") continue;
+            if (typeof c.url === "string") links.push(c.url);
+            varrer(c.components);
+            if (c.accessory) varrer([c.accessory]);
+        }
+    };
+    varrer(m.components);
+    for (const e of m.embeds ?? []) if (typeof e.url === "string") links.push(e.url);
+    links.push(...(textoDaMensagem(m, false).match(/https?:\/\/[^\s<>()]+/gi) ?? []));
+    return [...new Set(links)];
+}
+
+function pedidoPor(m: any): string | undefined {
+    const txt = textoDasEmbeds(m) + "\n" + textoDosComponentes(m.components).join("\n");
+    const achou = txt.match(/pedid[ao] por\s*:?\s*(<@!?(\d+)>|@?\S+)/i);
+    if (!achou) return;
+    if (achou[2]) {
+        const u: any = UserStore.getUser(achou[2]);
+        return u?.globalName ?? u?.username ?? achou[2];
+    }
+    return achou[1].replace(/^@/, "");
+}
+
+function abrirLink(url: string) {
+    const d = url.match(/discord(?:app)?\.com(\/channels\/[\w@]+\/\d+(?:\/\d+)?)/);
+    if (d) return NavigationRouter.transitionTo(d[1]);
+    VencordNative.native.openExternal(url);
+}
+
+function processarAnalise(message: any) {
+    if (settings.store.somenteBot && !ehDoBot(message.author)) return;
+    const texto = textoDaMensagem(message).toLowerCase();
+    const channelId = message.channel_id;
+
+    const fim = lista(settings.store.palavrasConcluir);
+    if (fim.length && fim.some(p => texto.includes(p))) {
+        if (analises.some(a => a.channelId === channelId)) concluir(channelId);
+        return;
+    }
+    // "Call criada" e "Call já criada" sempre contam, além do que estiver na configuração
+    const ehCall = /call\s+(j[aá]\s+)?criada/.test(texto);
+    if (!ehCall && !lista(settings.store.palavras).some(p => texto.includes(p))) return;
+
+    // pediram análise -> o prazo de pagar daquele canal para
+    const f = filas[channelId];
+    if (f?.timer && !f.timer.parado) {
+        f.timer.parado = Date.now();
+        log(`prazo parado: análise/call criada em ${channelId}`);
+        salvarFilas(); agendarMarcacao();
+    }
+
+    const links = linksDaMensagem(message);
+    const link = links.find(l => /meet\.google|discord(app)?\.com\/channels|zoom\.us/i.test(l)) ?? links[0];
+
+    const existente = analises.find(a => a.channelId === channelId);
+    if (existente) {
+        if (!existente.link && link) { existente.link = link; salvar(); atualizar(); }
+        return;
+    }
+    const canal = ChannelStore.getChannel(channelId);
+    adicionar({
+        channelId,
+        guildId: message.guild_id ?? canal?.guild_id,
+        messageId: message.id,
+        canal: canal?.name ?? channelId,
+        pedidaEm: message.timestamp ? Date.parse(message.timestamp) || Date.now() : Date.now(),
+        link,
+        pedidoPor: pedidoPor(message)
+    });
+}
+
+/* ================= fila: dúvida, reembolso, rv, pix, tempo ================= */
+function processarFila(m: any) {
+    const canal: any = ChannelStore.getChannel(m.channel_id);
+    if (!ehFila(canal)) {
+        // canal com nome diferente, mas o bot está mandando coisa de fila -> passa a contar
+        const t = (textoDasEmbeds(m) + "\n" + textoDosComponentes(m.components).join("\n")).toLowerCase();
+        if (!m.author?.bot || !canal || !BOT_FILA_RE.test(t)) return;
+        log(`#${canal.name} reconhecido como fila pelo bot`);
+    }
+    const eu = UserStore.getCurrentUser()?.id;
+    const autor = m.author;
+    if (!autor) return;
+    const agora = m.timestamp ? Date.parse(m.timestamp) || Date.now() : Date.now();
+    // canal reaproveitado para outra partida (número mudou)? começa do zero
+    if (canal && filas[m.channel_id]?.nome && numeroDaFila(filas[m.channel_id].nome!) !== numeroDaFila(canal.name))
+        delete filas[m.channel_id];
+    const f: Fila = filas[m.channel_id] ??= { hist: {} };
+    f.nome = canal?.name ?? f.nome;
+    let mudou = false;
+
+    // jogador marcado como golpe apareceu nessa fila?
+    const eu0 = UserStore.getCurrentUser()?.id;
+    for (const id of idsDaMensagem(m)) {
+        if (id === eu0) continue;
+        f.vistos ??= [];
+        if (!f.vistos.includes(id)) { f.vistos.push(id); mudou = true; }
+        if (golpistas[id] && !(f.golpe ??= []).includes(id)) {
+            f.golpe.push(id);
+            log(`#${canal?.name}: jogador marcado como golpe na fila (${golpistas[id].nome})`);
+            mudou = true;
+        }
+    }
+
+    // mensagens do bot: PIX 1/2
+    if (autor.bot) {
+        const t = (textoDasEmbeds(m) + "\n" + textoDosComponentes(m.components).join("\n")).toLowerCase();
+        const setarPix = (novo: string | undefined) => {
+            if (f.pix === novo) return;
+            f.pix = novo;
+            if (novo) f.pixDesde ??= agora; else delete f.pixDesde;
+            mudou = true;
+        };
+        // sempre 2 jogadores pagam
+        if (t.includes("pagamento confirmado")) {
+            // "Falta confirmar" = só um pagou; senão os dois pagaram
+            const falta = /falta confirmar|ainda n[ãa]o confirmou/.test(t);
+            setarPix(falta ? "1/2" : undefined);
+        } else if (/valor da fila|precisam pagar|precisa pagar|aguardando pagamento/.test(t) && !f.pix) {
+            // bot pediu o pagamento e ninguém pagou ainda
+            setarPix("0/2");
+        }
+        if (mudou) { salvarFilas(); agendarMarcacao(); }
+        return;
+    }
+
+    // você falou no canal: dúvida respondida
+    if (autor.id === eu) {
+        delete f.duvida;
+        f.resp = agora; // respondeu: zera o "!"
+        salvarFilas(); agendarMarcacao();
+        return;
+    }
+
+    const texto: string = textoComEncaminhadas(m);
+    if (texto) {
+        // pergunta marcando você/um cargo conta; pergunta marcando outro jogador é papo entre eles
+        if (ehPergunta(texto) && !falandoComJogador(m)) { f.duvida ??= agora; mudou = true; }
+        if (temPalavra(texto, settings.store.palavrasReembolso, "inicio")) { f.reembolso = agora; mudou = true; }
+        if (temPalavra(texto, settings.store.palavrasRv)) { f.rv = agora; mudou = true; }
+    }
+
+    // histórico (print) + chave pix do mesmo jogador -> começa o prazo de pagar
+    const h = f.hist[autor.id] ??= {};
+    // print junto com texto pedindo tela/meet/call não é histórico (ex: print do meet)
+    // e print reclamando de W.O / chamando adm também não (ex: "E esse wo Adm")
+    const naoEhHist = !!texto && (temPalavra(texto, settings.store.palavrasParar)
+        || temPalavra(texto, "wo,w.o,w o,adm,bug,hack,denuncia,denúncia"));
+    if (temImagem(m) && !naoEhHist) { h.img = agora; mudou = true; }
+    const chave = texto ? extrairChave(texto) : null;
+    if (chave) {
+        h.chave = agora;
+        h.chaveTxt = `${chave.tipo}: ${chave.valor ?? "?"}`;
+        mudou = true;
+        log(`#${canal?.name}: chave pix (${h.chaveTxt}) de ${autor.username} -> "${texto.slice(0, 40)}"`);
+    }
+
+    // começa o prazo só se: print + chave do mesmo jogador, com no máximo 5 min entre eles,
+    // e ninguém já pediu análise/call nessa fila
+    const temAnalise = analises.some(a => a.channelId === m.channel_id);
+    const novoPar = h.img && h.chave ? Math.max(h.img, h.chave) : 0;
+    // começa se não tem prazo, ou se o anterior foi parado e chegou print + chave novos depois disso
+    const podeComecar = !f.timer || (!!f.timer.parado && novoPar > f.timer.parado);
+    if (podeComecar && h.img && h.chave && Math.abs(h.img - h.chave) <= 5 * 60_000 && !temAnalise) {
+        f.timer = {
+            inicio: Math.max(h.img, h.chave), autor: autor.id,
+            motivo: `${autor.globalName ?? autor.global_name ?? autor.username} mandou print + chave (${h.chaveTxt})`
+        };
+        log(`#${canal?.name}: histórico + chave recebidos, prazo começou`);
+        mudou = true;
+    }
+
+    // o outro jogador pediu tela/meet/call -> para o prazo
+    if (f.timer && !f.timer.parado && autor.id !== f.timer.autor && texto
+        && temPalavra(texto, settings.store.palavrasParar)) {
+        f.timer.parado = agora;
+        log(`#${canal?.name}: prazo parado ("${texto.slice(0, 30)}")`);
+        mudou = true;
+    }
+
+    if (mudou) { salvarFilas(); agendarMarcacao(); }
+}
+
+function limparFlag(channelId: string, k: string) {
+    if (k.startsWith("st-")) return; // análise não apaga clicando
+    const f = filas[channelId];
+    if (!f) return;
+    if (k === "duvida") delete f.duvida;
+    if (k === "reembolso") delete f.reembolso;
+    if (k === "rv") delete f.rv;
+    if (k === "pix") { delete f.pix; delete f.pixDesde; }
+    if (k === "alerta") f.resp = Date.now();
+    if (k === "golpe") f.golpeOculto = true;
+    if (k === "timer" && f.timer) f.timer.parado = Date.now();
+    salvarFilas(); agendarMarcacao();
+}
+
+interface Etiqueta { k: string; txt: string; cls: string; dica?: string; }
+
+function etiquetasDoCanal(id: string): Etiqueta[] {
+    const out: Etiqueta[] = [];
+    const a = analises.find(x => x.channelId === id);
+    if (a) {
+        const st = a.status ?? "pendente";
+        out.push({ k: "st-" + st, txt: STATUS_TEXTO[st], cls: "pm-tag-" + st });
+    }
+    const f = filas[id];
+    if (f?.golpe?.length && !f.golpeOculto) {
+        const nomes = f.golpe.map(g => golpistas[g]?.nome ?? g).join(", ");
+        out.unshift({ k: "golpe", txt: "⚠ GOLPE?", cls: "pm-tag-golpe", dica: `Possível golpe: ${nomes}` });
+    }
+    if (f) {
+        // "!" = alguma pendência (dúvida, reembolso, rv, pix, prazo estourado) há mais de X min sem você responder
+        const prazo = (settings.store.tempoPagar || 3) * 60_000;
+        const estouro = f.timer && !f.timer.parado ? f.timer.inicio + prazo : undefined;
+        const pend = [f.duvida, f.reembolso, f.rv, f.pixDesde, estouro]
+            .filter((t): t is number => !!t && t > (f.resp ?? 0) && t <= Date.now());
+        if (pend.length && Date.now() - Math.min(...pend) > (settings.store.tempoAlerta || 5) * 60_000)
+            out.unshift({ k: "alerta", txt: "!", cls: "pm-tag-alerta" });
+
+        if (f.timer && !f.timer.parado) {
+            const resta = f.timer.inicio + prazo - Date.now();
+            out.push(resta > 0
+                ? { k: "timer", txt: `PAGAR EM ${mmss(resta)}`, cls: "pm-tag-timer", dica: f.timer.motivo }
+                : { k: "timer", txt: `ATRASADO ${mmss(-resta)}`, cls: "pm-tag-atrasado", dica: f.timer.motivo });
+        }
+        if (f.pix) out.push({ k: "pix", txt: `PIX ${f.pix}`, cls: "pm-tag-pix" });
+        if (f.reembolso) out.push({ k: "reembolso", txt: "REEMBOLSO", cls: "pm-tag-reembolso" });
+        if (f.duvida) out.push({ k: "duvida", txt: "DÚVIDA", cls: "pm-tag-duvida" });
+        if (f.rv) out.push({ k: "rv", txt: "RV", cls: "pm-tag-rv" });
+    }
+    return out;
+}
+
+const temTimerAtivo = () => Object.values(filas).some(f => f.timer && !f.timer.parado);
+
+/* ================= tickets ================= */
+function tirarTicket(channelId: string) {
+    if (!tickets.some(t => t.channelId === channelId)) return;
+    tickets = tickets.filter(t => t.channelId !== channelId);
+    salvarTickets(); atualizar();
+}
+
+// tópico = thread (tipos 10, 11 e 12 no Discord)
+function ehTopico(canal: any): boolean {
+    if (!canal) return false;
+    if (typeof canal.isThread === "function") return canal.isThread();
+    return [10, 11, 12].includes(canal.type);
+}
+
+function meMarcou(m: any, guildId?: string): boolean {
+    const eu = UserStore.getCurrentUser()?.id;
+    if (!eu || m.author?.id === eu) return false;
+    if ((m.mentions ?? []).some((u: any) => (u?.id ?? u) === eu)) return true;
+    if (settings.store.ticketCargos && guildId) {
+        const meus = GuildMemberStore.getMember(guildId, eu)?.roles ?? [];
+        if ((m.mention_roles ?? []).some((r: string) => meus.includes(r))) return true;
+    }
+    return false;
+}
+
+function processarTicket(m: any) {
+    if (!settings.store.tickets) return;
+    const canal: any = ChannelStore.getChannel(m.channel_id);
+    const guildId = m.guild_id ?? canal?.guild_id;
+    if (!meMarcou(m, guildId)) return;
+
+    // só o tópico do ticket (thread), nunca o canal de abrir ticket em si
+    if (!ehTopico(canal)) return;
+    const pai: any = canal?.parent_id ? ChannelStore.getChannel(canal.parent_id) : null;
+    const nomes = `${canal?.name ?? ""} ${pai?.name ?? ""}`.toLowerCase();
+    if (!lista(settings.store.ticketPalavras).some(p => nomes.includes(p))) return;
+    if (SelectedChannelStore.getChannelId() === m.channel_id) return;
+    if (tickets.some(t => t.channelId === m.channel_id)) return;
+
+    const txt = textoDasEmbeds(m) + "\n" + textoDosComponentes(m.components).join("\n");
+    tickets.push({
+        channelId: m.channel_id,
+        guildId,
+        messageId: m.id,
+        canal: canal?.name ?? m.channel_id,
+        // só "Motivo: X" no começo da linha
+        motivo: txt.match(/(?:^|\n)[\s*_>]*motivo[\s*_]*:[\s*_]*([^\n*]+)/i)?.[1]?.trim(),
+        hora: m.timestamp ? Date.parse(m.timestamp) || Date.now() : Date.now()
+    });
+    log(`ticket: #${canal?.name ?? m.channel_id}`);
+    salvarTickets(); atualizar();
+}
+
+/* ================= canais fechados ================= */
+function fecharCanal(channelId: string | undefined, motivo: string) {
+    if (!channelId) return;
+    tirarTicket(channelId);
+    if (filas[channelId]) { delete filas[channelId]; salvarFilas(); agendarMarcacao(); }
+    if (!analises.some(a => a.channelId === channelId)) return;
+    log(`removido (${motivo}): ${channelId}`);
+    concluir(channelId);
+}
+
+function canalFechado(id: string): boolean {
+    const c: any = ChannelStore.getChannel(id);
+    if (!c) return true;
+    const meta = c.threadMetadata ?? c.thread_metadata;
+    return !!(meta?.archived || meta?.locked);
+}
+
+/**
+ * Os canais de fila são reaproveitados: o bot só renomeia para a próxima partida.
+ * Só os números identificam a partida ("💵 pagar-2 00-123" e "2-00-123" = 200123),
+ * então trocar emoji/texto não zera; trocar o número zera.
+ */
+const numeroDaFila = (nome: string) => (nome ?? "").replace(/\D/g, "");
+
+function canalRenomeado(channelId: string, nomeNovo: string) {
+    const num = numeroDaFila(nomeNovo);
+    const a = analises.find(x => x.channelId === channelId);
+    if (a) {
+        if (numeroDaFila(a.canal) !== num) {
+            log(`#${a.canal} virou #${nomeNovo}: partida nova, análise removida`);
+            concluir(channelId);
+        } else if (a.canal !== nomeNovo) { a.canal = nomeNovo; salvar(); atualizar(); }
+    }
+    const f = filas[channelId];
+    if (f && !f.nome) { f.nome = nomeNovo; salvarFilas(); } // filas salvas antes desta versão
+    else if (f?.nome && numeroDaFila(f.nome) !== num) {
+        log(`#${f.nome} virou #${nomeNovo}: partida nova, etiquetas zeradas`);
+        delete filas[channelId];
+        salvarFilas(); agendarMarcacao();
+    }
+}
+
+const verificarCanais = seguro("verificarCanais", () => {
+    const aberto = SelectedChannelStore.getChannelId();
+    if (!aberto || !ChannelStore.getChannel(aberto)) return; // Discord ainda carregando
+    const ids = new Set([...analises.map(a => a.channelId), ...tickets.map(t => t.channelId), ...Object.keys(filas)]);
+    for (const id of ids) {
+        if (canalFechado(id)) { fecharCanal(id, "verificação"); continue; }
+        // renomeado enquanto o Discord estava fechado ou sem aviso
+        const nome = (ChannelStore.getChannel(id) as any)?.name;
+        if (nome) canalRenomeado(id, nome);
+    }
+});
+
+/* ================= painel ================= */
+function caixaTickets() {
+    const caixa = el("div", "pm-caixa pm-caixa-ticket");
+    const topo = el("div", "pm-topo");
+    topo.append(el("span", undefined, "● Tickets"), el("span", "pm-cont pm-cont-ticket", String(tickets.length)));
+    topo.onclick = () => caixa.classList.toggle("pm-min");
+    caixa.append(topo);
+
+    const corpo = el("div", "pm-lista");
+    for (const t of [...tickets].sort((a, b) => a.hora - b.hora)) {
+        const item = el("div", "pm-item pm-item-ticket");
+        const cima = el("div", "pm-cima");
+        const nomeLimpo = t.canal.replace(/^[^\p{L}\p{N}]+/u, "").trim() || t.canal;
+        const nome = el("span", "pm-valor pm-ticket-nome", nomeLimpo);
+        nome.onclick = () => irPara(t.guildId, t.channelId, t.messageId);
+        const x = el("span", "pm-x", "✕");
+        x.title = "Tirar da lista";
+        x.onclick = () => tirarTicket(t.channelId);
+        cima.append(nome, el("span", "pm-hora", hora(t.hora)), x);
+        item.append(cima);
+        if (t.motivo) item.append(el("div", "pm-motivo", t.motivo));
+        corpo.append(item);
+    }
+    caixa.append(corpo);
+    return caixa;
+}
+
+const desenharPainel = seguro("desenharPainel", () => {
+    if (!raiz) return;
+    const ord = ordenadas().filter(a => (a.status ?? "pendente") === "pendente");
+    const caixa = el("div", "pm-caixa");
+
+    const topo = el("div", "pm-topo");
+    const logBt = el("span", "pm-logbt", "log");
+    logBt.title = "Copiar log de erros";
+    logBt.onclick = ev => {
+        ev.stopPropagation();
+        navigator.clipboard.writeText([`${TAG} ${navigator.userAgent}`, ...logs].join("\n")).then(
+            () => { logBt.textContent = "ok!"; setTimeout(() => logBt.textContent = "log", 1500); },
+            e => log("erro ao copiar log", e)
+        );
+    };
+    const dir = el("span", "pm-dir");
+    dir.append(logBt, el("span", "pm-cont", String(ord.length)));
+    topo.append(el("span", undefined, "● Análises"), dir);
+    topo.onclick = () => caixa.classList.toggle("pm-min");
+    caixa.append(topo);
+
+    const corpo = el("div", "pm-lista");
+    if (!ord.length) corpo.append(el("div", "pm-vazio", "Nenhuma análise pendente"));
+    ord.forEach((a, i) => {
+        const item = el("div", "pm-item");
+        const cima = el("div", "pm-cima");
+        const valor = el("span", "pm-valor", `${i + 1}º  ${valorDoCanal(a.canal)}`);
+        valor.title = `Ir para #${a.canal}`;
+        valor.onclick = () => irPara(a.guildId, a.channelId, a.messageId);
+        const x = el("span", "pm-x", "✕");
+        x.title = "Tirar da fila";
+        x.onclick = () => concluir(a.channelId);
+        const nomeLimpo = a.canal.replace(/[^\p{L}\p{N}\s\-_.,]/gu, "").trim();
+        cima.append(valor, el("span", "pm-canal", nomeLimpo), el("span", "pm-hora", hora(a.pedidaEm)), x);
+
+        const bts = el("div", "pm-bts");
+        const entrar = el("button", "pm-entrar", a.link ? "Entrar na call" : "Sem link");
+        if (a.link) entrar.onclick = () => abrirLink(a.link!);
+        else entrar.disabled = true;
+        const ss = el("button", undefined, "SS");
+        ss.onclick = () => mudarStatus(a.channelId, "ss");
+        const venc = el("button", undefined, "Vencedor");
+        venc.onclick = () => mudarStatus(a.channelId, "vencedor");
+        bts.append(entrar, ss, venc);
+
+        item.append(cima, bts);
+        corpo.append(item);
+    });
+    caixa.append(corpo);
+
+    raiz.replaceChildren(caixa);
+    if (settings.store.tickets && tickets.length) raiz.append(caixaTickets());
+});
+
+/* ================= etiquetas na lista de canais ================= */
+const marcarCanais = seguro("marcarCanais", () => {
+    agendado = false;
+    const ids = new Set([...analises.map(a => a.channelId), ...Object.keys(filas)]);
+
+    document.querySelectorAll<HTMLElement>(".pm-tags").forEach(c => {
+        if (!ids.has(c.dataset.canal!)) c.remove();
+    });
+
+    for (const id of ids) {
+        const tags = etiquetasDoCanal(id);
+        const link = document.querySelector<HTMLElement>(`[data-list-item-id="channels___${id}"]`);
+        let box = link?.querySelector<HTMLElement>(".pm-tags") ?? null;
+        if (!tags.length) { box?.remove(); continue; }
+        if (!link) continue;
+
+        if (!box) {
+            box = el("span", "pm-tags");
+            box.dataset.canal = id;
+            const nome = link.querySelector<HTMLElement>('[class*="name_"], [class*="name-"], [class^="name"]');
+            if (nome?.parentElement) {
+                nome.parentElement.classList.add("pm-tag-linha");
+                nome.after(box);
+            } else link.append(box);
+        }
+
+        const assinatura = tags.map(t => t.k + t.txt).join("|");
+        if (box.dataset.sig === assinatura) continue;
+        box.dataset.sig = assinatura;
+        box.replaceChildren(...tags.map(t => {
+            const s = el("span", `pm-tag ${t.cls}`, t.txt);
+            if (!t.k.startsWith("st-")) {
+                // clique normal abre o canal; botão direito apaga a etiqueta
+                s.title = (t.dica ? t.dica + " · " : "") + "Botão direito para apagar";
+                s.addEventListener("contextmenu", ev => {
+                    ev.preventDefault(); ev.stopPropagation();
+                    limparFlag(id, t.k);
+                });
+            } else if (t.dica) s.title = t.dica;
+            return s;
+        }));
+    }
+});
+
+function agendarMarcacao() {
+    if (agendado) return;
+    agendado = true;
+    requestAnimationFrame(marcarCanais);
+}
+
+function atualizar() {
+    desenharPainel();
+    agendarMarcacao();
+}
+
+/* ================= botão "Setar vitória" ================= */
+function BotaoVitoria({ message }: { message: any; }) {
+    const [estado, setEstado] = React.useState<"" | "enviando" | "ok" | "erro">("");
+    const canal: any = ChannelStore.getChannel(message.channel_id);
+    const texto = settings.store.textoVitoria || ".v";
+
+    const clicar = async () => {
+        if (estado) return;
+        setEstado("enviando");
+        try {
+            await sendMessage(message.channel_id, { content: texto }, true, {
+                messageReference: { guild_id: canal?.guild_id, channel_id: message.channel_id, message_id: message.id }
+            } as any);
+            setEstado("ok");
+            log(`vitória setada em #${canal?.name}`);
+        } catch (e) {
+            setEstado("erro");
+            log("erro ao setar vitória", e);
+        }
+    };
+
+    const rotulo = estado === "ok" ? "✓ Setada" : estado === "erro" ? "Erro (log)" : "🏆 Setar vitória";
+    // div em linha para o botão não esticar na largura toda
+    return React.createElement("div", { style: { display: "flex" } },
+        React.createElement("button", { className: "pm-vitoria", onClick: clicar, disabled: !!estado && estado !== "erro" }, rotulo));
+}
+
+/* ================= CSS ================= */
+const CSS = `
+#pm-raiz { position: fixed; top: 80px; right: 20px; z-index: 9999; width: 250px; display: flex; flex-direction: column; gap: 8px; font-family: var(--font-primary, sans-serif); }
+.pm-caixa { background: #111214f0; border: 1px solid #5865f2; border-radius: 10px; padding: 8px 9px; color: #fff; box-shadow: 0 4px 20px #0008; }
+.pm-topo { display: flex; justify-content: space-between; align-items: center; font-weight: 700; font-size: 13px; margin-bottom: 6px; cursor: pointer; user-select: none; }
+.pm-topo > span:first-child { color: #c9cdfb; }
+.pm-dir { display: flex; align-items: center; gap: 6px; }
+.pm-logbt { font-size: 9px; font-weight: 600; color: #6d6f78; cursor: pointer; }
+.pm-logbt:hover { color: #b5bac1; }
+.pm-cont { background: #5865f2; border-radius: 99px; padding: 0 7px; font-size: 11px; }
+.pm-item { background: #1e1f22; border-left: 3px solid #f0b232; border-radius: 7px; padding: 6px 7px; margin-bottom: 5px; }
+.pm-cima { display: flex; align-items: center; gap: 6px; }
+.pm-valor { font-weight: 800; font-size: 14px; cursor: pointer; white-space: nowrap; }
+.pm-valor:hover { text-decoration: underline; }
+.pm-canal { font-size: 10px; color: #949ba4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.pm-hora { font-size: 10px; flex-shrink: 0; color: #80848e; margin-left: auto; }
+.pm-x { font-size: 10px; color: #6d6f78; cursor: pointer; padding: 0 2px; }
+.pm-x:hover { color: #f23f43; }
+.pm-bts { display: flex; gap: 5px; margin-top: 5px; }
+.pm-bts button { background: #2b2d31; color: #fff; border: 1px solid #3f4147; border-radius: 6px; padding: 3px 6px; cursor: pointer; font-size: 11px; font-weight: 600; }
+.pm-bts button:hover:not(:disabled) { filter: brightness(1.25); }
+.pm-bts button:disabled { opacity: .45; cursor: default; }
+.pm-bts .pm-entrar { flex: 1; background: #3c45a5; border-color: #5865f2; }
+.pm-vazio { font-size: 12px; color: #80848e; margin-bottom: 6px; }
+.pm-min .pm-lista { display: none; }
+.pm-caixa-ticket { border-color: #d4a72c; }
+.pm-cont-ticket { background: #d4a72c; color: #000; }
+.pm-item-ticket { border-left-color: #d4a72c; }
+.pm-ticket-nome { font-size: 12px; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.pm-motivo { font-size: 10px; color: #949ba4; margin-top: 2px; }
+
+.pm-tag-linha { display: flex !important; align-items: center; min-width: 0; }
+.pm-tags { display: inline-flex; gap: 3px; margin-left: 6px; flex-shrink: 0; align-self: center; }
+.pm-tag { background: #f0b232; color: #000; font-size: 9px; font-weight: 800; line-height: 14px; border-radius: 99px;
+  padding: 0 6px; border: 1px solid #000; white-space: nowrap; cursor: pointer; }
+.pm-tag-pendente { cursor: default; }
+.pm-tag-ss { background: #f23f43; color: #fff; cursor: default; }
+.pm-tag-vencedor { background: #23a55a; color: #fff; cursor: default; }
+.pm-tag-timer { background: #1e1f22; color: #f0b232; border-color: #f0b232; }
+.pm-tag-atrasado { background: #f23f43; color: #fff; animation: pm-pisca 1s infinite; }
+.pm-tag-pix { background: #00a8fc; color: #000; }
+.pm-tag-reembolso { background: #c03537; color: #fff; }
+.pm-tag-duvida { background: #5865f2; color: #fff; }
+.pm-tag-rv { background: #3ba55c; color: #fff; }
+.pm-tag-golpe { background: #000; color: #f23f43; border-color: #f23f43; }
+.pm-tag-alerta { background: #f23f43; color: #fff; padding: 0 5px; animation: pm-pisca 1s infinite; }
+@keyframes pm-pisca { 50% { opacity: .55; } }
+
+.pm-vitoria { display: inline-block; width: auto !important; max-width: max-content; align-self: flex-start; justify-self: start;
+  margin-top: 3px; background: transparent; color: #3ba55c; border: 1px solid #3ba55c; border-radius: 99px;
+  padding: 0 7px; font-size: 10px; line-height: 16px; font-weight: 700; cursor: pointer; }
+.pm-vitoria:hover:not(:disabled) { background: #3ba55c22; }
+.pm-vitoria:disabled { opacity: .6; cursor: default; }
+.pm-qrbt { color: #00a8fc; border-color: #00a8fc; }
+.pm-qrbt:hover { background: #00a8fc22 !important; }
+.pm-qr-fundo { position: fixed; inset: 0; z-index: 10000; background: #000a; display: flex; align-items: center; justify-content: center; }
+.pm-qr { background: #fff; color: #111; border-radius: 12px; padding: 14px; width: 260px; text-align: center; font-family: var(--font-primary, sans-serif); }
+.pm-qr-titulo { font-weight: 800; font-size: 16px; color: #32bcad; margin-bottom: 6px; }
+.pm-qr img { width: 220px; height: 220px; image-rendering: pixelated; }
+.pm-qr-info { font-size: 11px; color: #333; word-break: break-all; margin-top: 6px; }
+.pm-qr-aviso { font-size: 10px; color: #888; margin-top: 4px; }
+.pm-qr-bts { display: flex; gap: 6px; margin-top: 10px; }
+.pm-qr-bts button { flex: 1; border: 0; border-radius: 6px; padding: 6px; font-size: 11px; font-weight: 700; cursor: pointer; background: #32bcad; color: #fff; }
+.pm-qr-bts button:last-child { flex: 0 0 auto; background: #ddd; color: #333; }
+`;
+
+/* ================= plugin ================= */
+export default definePlugin({
+    name: "PainelMediador",
+    description: "Etiquetas nas filas (análise, dúvida, reembolso, RV, PIX, prazo de pagar), painel de análises e tickets",
+    authors: [{ name: "voce", id: 0n }],
+    settings,
+
+    // botão direito no jogador (nome, avatar ou perfil) -> Marcar como golpe
+    contextMenus: {
+        "user-context": menuGolpe,
+        "user-profile-actions": menuGolpe
+    },
+
+    renderMessageAccessory: props => {
+        try {
+            const m = props.message;
+            if (props.isMessageSnapshot || !m) return null;
+            if (!ehFila(ChannelStore.getChannel(m.channel_id))) return null;
+            const botoes: any[] = [];
+            if (settings.store.botaoVitoria && !m.author?.bot && temImagem(m))
+                botoes.push(React.createElement(BotaoVitoria, { key: "v", message: m }));
+            if (settings.store.botaoQr) {
+                // jogador: chave no texto; bot: chave dentro da embed ("Chave Pix")
+                const chave = extrairChave(m.author?.bot ? textoDasEmbeds(m) : textoComEncaminhadas(m));
+                if (chave?.valor) botoes.push(React.createElement(BotaoQr, { key: "q", message: m, chave }));
+            }
+            if (!botoes.length) return null;
+            return React.createElement("div", { style: { display: "flex", gap: "6px" } }, ...botoes);
+        } catch (e) {
+            log("erro no botão de vitória", e);
+            return null;
+        }
+    },
+
+    async start() {
+        try {
+            analises = (await DataStore.get<Analise[]>(STORE_KEY)) ?? [];
+            tickets = (await DataStore.get<Ticket[]>(TICKET_KEY)) ?? [];
+            // tira os que foram salvos antes e não são tópico (ex: #suporte, #abrir-ticket)
+            setTimeout(seguro("limpar tickets", () => {
+                const antes = tickets.length;
+                tickets = tickets.filter(t => {
+                    const c = ChannelStore.getChannel(t.channelId);
+                    return !c || ehTopico(c);
+                });
+                if (tickets.length !== antes) { salvarTickets(); atualizar(); }
+            }), 3000);
+            filas = (await DataStore.get<Record<string, Fila>>(FILA_KEY)) ?? {};
+            golpistas = (await DataStore.get<typeof golpistas>(GOLPE_KEY)) ?? {};
+        } catch (e) { log("erro ao carregar", e); }
+
+        estilo = el("style");
+        estilo.textContent = CSS;
+        document.head.append(estilo);
+
+        raiz = el("div") as HTMLDivElement;
+        raiz.id = "pm-raiz";
+        document.body.append(raiz);
+
+        observer = new MutationObserver(() => agendarMarcacao());
+        observer.observe(document.body, { childList: true, subtree: true });
+
+        verificador = setInterval(verificarCanais, 60_000);
+        // contagem do prazo: atualiza as etiquetas a cada segundo enquanto tiver prazo rodando
+        // a cada segundo: contagem do prazo e o "!" de fila sem resposta
+        relogio = setInterval(() => { if (temTimerAtivo() || Object.keys(filas).length) agendarMarcacao(); }, 1000);
+
+        log(`iniciado: ${analises.length} análise(s), ${tickets.length} ticket(s), ${Object.keys(filas).length} fila(s)`);
+        atualizar();
+    },
+
+    stop() {
+        if (verificador) clearInterval(verificador);
+        if (relogio) clearInterval(relogio);
+        verificador = relogio = null;
+        observer?.disconnect();
+        observer = null;
+        document.querySelectorAll(".pm-tags").forEach(t => t.remove());
+        document.querySelectorAll(".pm-tag-linha").forEach(t => t.classList.remove("pm-tag-linha"));
+        fecharQr();
+        raiz?.remove();
+        estilo?.remove();
+        raiz = null;
+        estilo = null;
+    },
+
+    flux: {
+        MESSAGE_CREATE: seguro("MESSAGE_CREATE", ({ message, optimistic }: any) => {
+            if (optimistic || !message?.channel_id) return;
+            seguro("análise", processarAnalise)(message);
+            seguro("fila", processarFila)(message);
+            seguro("ticket", processarTicket)(message);
+        }),
+        MESSAGE_UPDATE: seguro("MESSAGE_UPDATE", ({ message }: any) => {
+            if (!message?.channel_id || (!message.embeds?.length && !message.components?.length)) return;
+            seguro("análise", processarAnalise)(message);
+            // bot que edita a embed de pagamento (1/2 -> 2/2)
+            if (message.author?.bot) seguro("fila", processarFila)(message);
+        }),
+        CHANNEL_SELECT: seguro("CHANNEL_SELECT", ({ channelId }: any) => {
+            if (channelId) tirarTicket(channelId);
+        }),
+        CHANNEL_DELETE: seguro("CHANNEL_DELETE", ({ channel }: any) => fecharCanal(channel?.id, "apagado")),
+        // bot renomeou o canal (partida nova no mesmo canal)
+        CHANNEL_UPDATES: seguro("CHANNEL_UPDATES", ({ channels }: any) => {
+            for (const c of channels ?? []) if (c?.id && c.name) canalRenomeado(c.id, c.name);
+        }),
+        CHANNEL_UPDATE: seguro("CHANNEL_UPDATE", ({ channel }: any) => {
+            if (channel?.id && channel.name) canalRenomeado(channel.id, channel.name);
+        }),
+        THREAD_DELETE: seguro("THREAD_DELETE", ({ channel }: any) => fecharCanal(channel?.id, "tópico apagado")),
+        THREAD_UPDATE: seguro("THREAD_UPDATE", ({ channel }: any) => {
+            const meta = channel?.threadMetadata ?? channel?.thread_metadata;
+            if (meta?.archived || meta?.locked) fecharCanal(channel?.id, "tópico fechado");
+        }),
+        THREAD_MEMBERS_UPDATE: seguro("THREAD_MEMBERS_UPDATE", (ev: any) => {
+            const eu = UserStore.getCurrentUser()?.id;
+            const tirados: string[] = ev?.removedMemberIds ?? ev?.removed_member_ids ?? [];
+            if (eu && tirados.includes(eu)) fecharCanal(ev.id, "você saiu do tópico");
+        }),
+        CONNECTION_OPEN: seguro("CONNECTION_OPEN", () => { setTimeout(verificarCanais, 5000); })
+    }
+});
