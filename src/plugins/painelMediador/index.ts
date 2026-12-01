@@ -755,6 +755,12 @@ function processarFila(m: any) {
             // "Falta confirmar" = só um pagou; senão os dois pagaram
             const falta = /falta confirmar|ainda n[ãa]o confirmou/.test(t);
             setarPix(falta ? "1/2" : undefined);
+            // os 2 pagaram -> pedido de reembolso não vale mais
+            if (!falta && f.reembolso) {
+                delete f.reembolso;
+                log(`#${canal?.name}: os 2 pagaram, REEMBOLSO removido`);
+                mudou = true;
+            }
         } else if (/valor da fila|precisam pagar|precisa pagar|aguardando pagamento/.test(t) && !f.pix) {
             // bot pediu o pagamento e ninguém pagou ainda
             setarPix("0/2");
