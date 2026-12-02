@@ -1083,14 +1083,14 @@ const desenharPainel = seguro("desenharPainel", () => {
     ord.forEach((a, i) => {
         const item = el("div", a.entrouEm ? "pm-item pm-item-call" : "pm-item");
         const cima = el("div", "pm-cima");
-        const valor = el("span", "pm-valor", `${i + 1}º  ${valorDoCanal(a.canal)}`);
+        const nomeLimpo = a.canal.replace(/[^\p{L}\p{N}\s\-_.,]/gu, "").trim() || a.canal;
+        const valor = el("span", "pm-valor", `${i + 1}º  ${nomeLimpo}`);
         valor.title = `Ir para #${a.canal}`;
         valor.onclick = () => irPara(a.guildId, a.channelId, a.messageId);
         const x = el("span", "pm-x", "✕");
         x.title = "Tirar da fila";
         x.onclick = () => concluir(a.channelId);
-        const nomeLimpo = a.canal.replace(/[^\p{L}\p{N}\s\-_.,]/gu, "").trim();
-        cima.append(valor, el("span", "pm-canal", nomeLimpo), el("span", "pm-hora", hora(a.pedidaEm)), x);
+        cima.append(valor, el("span", "pm-hora", hora(a.pedidaEm)), x);
 
         const bts = el("div", "pm-bts");
         const entrar = el("button", a.entrouEm ? "pm-entrar pm-entrou" : "pm-entrar",
@@ -1209,7 +1209,7 @@ const CSS = `
 .pm-cont { background: #5865f2; border-radius: 99px; padding: 0 7px; font-size: 11px; }
 .pm-item { background: #1e1f22; border-left: 3px solid #f0b232; border-radius: 7px; padding: 6px 7px; margin-bottom: 5px; }
 .pm-cima { display: flex; align-items: center; gap: 6px; }
-.pm-valor { font-weight: 800; font-size: 14px; cursor: pointer; white-space: nowrap; }
+.pm-valor { font-weight: 800; font-size: 14px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .pm-valor:hover { text-decoration: underline; }
 .pm-canal { font-size: 10px; color: #949ba4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .pm-hora { font-size: 10px; flex-shrink: 0; color: #80848e; margin-left: auto; }
