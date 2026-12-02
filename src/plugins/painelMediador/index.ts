@@ -203,6 +203,7 @@ interface Analise {
     link?: string;
     pedidoPor?: string;
     status?: Status;
+    entrouEm?: number;
 }
 
 interface Ticket {
@@ -628,6 +629,14 @@ function adicionar(a: Analise) {
 
 function concluir(channelId: string) {
     analises = analises.filter(a => a.channelId !== channelId);
+    salvar(); atualizar();
+}
+
+function marcarEntrou(channelId: string) {
+    const a = analises.find(x => x.channelId === channelId);
+    if (!a || a.entrouEm) return;
+    a.entrouEm = Date.now();
+    log(`entrou na call de #${a.canal}`);
     salvar(); atualizar();
 }
 
@@ -1069,7 +1078,7 @@ const desenharPainel = seguro("desenharPainel", () => {
     const corpo = el("div", "pm-lista");
     if (!ord.length) corpo.append(el("div", "pm-vazio", "Nenhuma análise pendente"));
     ord.forEach((a, i) => {
-        const item = el("div", "pm-item");
+        const item = el("div", a.entrouEm ? "pm-item pm-item-call" : "pm-item");
         const cima = el("div", "pm-cima");
         const valor = el("span", "pm-valor", `${i + 1}º  ${valorDoCanal(a.canal)}`);
         valor.title = `Ir para #${a.canal}`;
@@ -1081,8 +1090,12 @@ const desenharPainel = seguro("desenharPainel", () => {
         cima.append(valor, el("span", "pm-canal", nomeLimpo), el("span", "pm-hora", hora(a.pedidaEm)), x);
 
         const bts = el("div", "pm-bts");
-        const entrar = el("button", "pm-entrar", a.link ? "Entrar na call" : "Sem link");
-        if (a.link) entrar.onclick = () => abrirLink(a.link!);
+        const entrar = el("button", a.entrouEm ? "pm-entrar pm-entrou" : "pm-entrar",
+            !a.link ? "Sem link" : a.entrouEm ? `✓ Na call · ${hora(a.entrouEm)}` : "Entrar na call");
+        if (a.link) {
+            entrar.title = a.entrouEm ? `Você entrou às ${hora(a.entrouEm)} — clique para entrar de novo` : "Entrar na call";
+            entrar.onclick = () => { abrirLink(a.link!); marcarEntrou(a.channelId); };
+        }
         else entrar.disabled = true;
         const ss = el("button", undefined, "SS");
         ss.onclick = () => mudarStatus(a.channelId, "ss");
@@ -1204,6 +1217,8 @@ const CSS = `
 .pm-bts button:hover:not(:disabled) { filter: brightness(1.25); }
 .pm-bts button:disabled { opacity: .45; cursor: default; }
 .pm-bts .pm-entrar { flex: 1; background: #3c45a5; border-color: #5865f2; }
+.pm-item-call { border-left-color: #23a55a; }
+.pm-bts .pm-entrou { background: #1f5c3a; border-color: #23a55a; }
 .pm-vazio { font-size: 12px; color: #80848e; margin-bottom: 6px; }
 .pm-min .pm-lista { display: none; }
 .pm-caixa-ticket { border-color: #d4a72c; }
