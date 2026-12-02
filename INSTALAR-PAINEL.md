@@ -24,11 +24,17 @@ Para conferir: **Configurações → Vencord → Updater** (a opção "Automatic
 
 ## O que o painel faz
 
-- Etiquetas ao lado do canal da fila: **ANÁLISE**, **SS**, **VENCEDOR**, **DÚVIDA**, **REEMBOLSO**, **RV**, **PIX 0/2 · 1/2**, **PAGAR EM m:ss**, **⚠ GOLPE?** e **!** (sem resposta há mais de 5 min)
-- Botão direito em uma etiqueta apaga ela
+- Etiquetas ao lado do canal da fila: **ANÁLISE**, **SS**, **VENCEDOR**, **DÚVIDA**, **REEMBOLSO**, **RV**, **RECRIAR**, **PIX 0/2 · 1/2**, **PAGAR EM m:ss**, **PAGAR**, **PAGO ✓**, **⚠ GOLPE?** e **!** (pendência sem resposta)
+- Botão direito em uma etiqueta apaga ela (em PAGO ✓, desfaz o pagamento)
+- Janelas de aviso na direita: fila para pagar, análise parada, sala bugada, pedido de cancelar, fila inativa e pessoa suspeita
 - Painel no canto direito: análises pendentes em ordem + tickets onde te marcaram
-- Embaixo de prints na fila: **Setar vitória** (responde `.v`) e **QR Pix** (já com o valor da fila, dá para trocar)
+- Embaixo de prints na fila: **Setar vitória** (responde `.v`) e **QR Pix** (valor da fila, chave escondida, copia e cola, **Marcar como pago**)
+- Chave pix: CPF, CNPJ, celular, e-mail e aleatória
+- **Respostas rápidas** na barra de mensagem (você escreve as suas)
+- **Resumo do dia**: Ctrl+Alt+R
+- Alerta com sirene quando abrir canal de Pague aqui / renovação
 - Botão direito em um jogador → **Marcar como golpe** / **Desmarcar golpe**
+- Tudo pode ser ligado/desligado e as cores trocadas em **Configurações → Vencord → Plugins → PainelMediador**
 
 ## Desinstalar
 

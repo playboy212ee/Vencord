@@ -32,7 +32,11 @@ const TICKET_KEY = "PainelMediador_tickets";
 const FILA_KEY = "PainelMediador_filas";
 const GOLPE_KEY = "PainelMediador_golpistas";
 const RAPIDAS_KEY = "PainelMediador_respostas";
-const RAPIDAS_PADRAO = [
+const HIST_KEY = "PainelMediador_historico";
+const LIDOS_KEY = "PainelMediador_avisosLidos";
+const RAPIDAS_PADRAO: string[] = [];
+// lista que vinha pronta numa versão anterior: quem nunca mexeu fica com a lista vazia
+const RAPIDAS_ANTIGAS = [
     "Mande histórico e chave pix!",
     "Aguarde, já vou analisar.",
     "Mostra o replay.",
@@ -188,6 +192,69 @@ const settings = definePluginSettings({
         description: "Mostrar '!' quando a fila ficar sem resposta por (minutos)",
         default: 5
     },
+    palavrasBug: {
+        type: OptionType.STRING,
+        description: "Palavras de sala bugada (aviso na direita)",
+        default: "bugou,bugada,bugado,bug na sala,sala bug,deu bug,crashou,crashei,caiu a sala,sala caiu,travou,travada,travado"
+    },
+    palavrasCancelar: {
+        type: OptionType.STRING,
+        description: "Palavras de pedido de cancelar (aviso na direita)",
+        default: "cancela,cancelar,cancelamento,cancelo,cancele,cancelem,desisto,desistir,desiste"
+    },
+
+    /* ---- avisos na direita ---- */
+    avisos: {
+        type: OptionType.BOOLEAN,
+        description: "AVISOS: janela de avisos na direita da tela",
+        default: true
+    },
+    avisoPagar: { type: OptionType.BOOLEAN, description: "Aviso: fila para pagar (prazo acabou e não foi marcada como paga)", default: true },
+    avisoAnalise: { type: OptionType.BOOLEAN, description: "Aviso: análise parada", default: true },
+    tempoAnaliseParada: { type: OptionType.NUMBER, description: "Análise parada depois de (minutos sem você entrar na call)", default: 5 },
+    avisoBug: { type: OptionType.BOOLEAN, description: "Aviso: sala bugada", default: true },
+    avisoCancelar: { type: OptionType.BOOLEAN, description: "Aviso: pedido de cancelar", default: true },
+    avisoInativa: { type: OptionType.BOOLEAN, description: "Aviso: fila inativa", default: true },
+    tempoInativa: { type: OptionType.NUMBER, description: "Fila inativa depois de (minutos sem mensagem)", default: 10 },
+    avisoGolpe: { type: OptionType.BOOLEAN, description: "Aviso: pessoa marcada como golpe na fila", default: true },
+    alertaPagueAqui: {
+        type: OptionType.BOOLEAN,
+        description: "Alerta no meio da tela (com sirene) quando abrir canal de Pague aqui / renovação",
+        default: true
+    },
+    palavrasPagueAqui: {
+        type: OptionType.STRING,
+        description: "Nomes de canal que contam como Pague aqui / renovação",
+        default: "pague-aqui,pague aqui,pagueaqui,renovação,renovacao,renovar,mensalidade"
+    },
+    somAlerta: { type: OptionType.BOOLEAN, description: "Tocar a sirene no alerta de Pague aqui", default: true },
+
+    /* ---- resumo do dia ---- */
+    taxaFila: {
+        type: OptionType.STRING,
+        description: "RESUMO (Ctrl+Alt+R): sua taxa por fila paga, em reais (0,50) ou porcentagem (10%). Vazio = não mostra",
+        default: ""
+    },
+
+    /* ---- personalizar ---- */
+    tamanhoQr: { type: OptionType.NUMBER, description: "Tamanho do QR Code Pix (pixels)", default: 236 },
+    tagPagar: { type: OptionType.BOOLEAN, description: "Etiqueta PAGAR EM / PAGAR", default: true },
+    tagPago: { type: OptionType.BOOLEAN, description: "Etiqueta PAGO ✓ depois de marcar como pago", default: true },
+    tagPix: { type: OptionType.BOOLEAN, description: "Etiqueta PIX 0/2 · 1/2", default: true },
+    tagDuvida: { type: OptionType.BOOLEAN, description: "Etiqueta DÚVIDA", default: true },
+    tagReembolso: { type: OptionType.BOOLEAN, description: "Etiqueta REEMBOLSO", default: true },
+    tagRv: { type: OptionType.BOOLEAN, description: "Etiqueta RV", default: true },
+    tagRecriar: { type: OptionType.BOOLEAN, description: "Etiqueta RECRIAR", default: true },
+    tagGolpe: { type: OptionType.BOOLEAN, description: "Etiqueta ⚠ GOLPE?", default: true },
+    corPagar: { type: OptionType.STRING, description: "Cor da etiqueta PAGAR (ex: #23a55a)", default: "#23a55a", onChange: () => aplicarCores() },
+    corTimer: { type: OptionType.STRING, description: "Cor da etiqueta PAGAR EM", default: "#f0b232", onChange: () => aplicarCores() },
+    corAnalise: { type: OptionType.STRING, description: "Cor da etiqueta ANÁLISE", default: "#f0b232", onChange: () => aplicarCores() },
+    corPix: { type: OptionType.STRING, description: "Cor da etiqueta PIX", default: "#00a8fc", onChange: () => aplicarCores() },
+    corDuvida: { type: OptionType.STRING, description: "Cor da etiqueta DÚVIDA", default: "#5865f2", onChange: () => aplicarCores() },
+    corReembolso: { type: OptionType.STRING, description: "Cor da etiqueta REEMBOLSO", default: "#c03537", onChange: () => aplicarCores() },
+    corRv: { type: OptionType.STRING, description: "Cor da etiqueta RV", default: "#3ba55c", onChange: () => aplicarCores() },
+    corRecriar: { type: OptionType.STRING, description: "Cor da etiqueta RECRIAR", default: "#e67e22", onChange: () => aplicarCores() },
+    corAlerta: { type: OptionType.STRING, description: "Cor do '!' e dos avisos", default: "#f23f43", onChange: () => aplicarCores() },
 
     tickets: {
         type: OptionType.BOOLEAN,
@@ -245,7 +312,44 @@ interface Fila {
     golpeOculto?: boolean;                           // você apagou o aviso nessa fila
     nome?: string;                                   // nome do canal quando a partida começou
     hist: Record<string, { img?: number; chave?: number; chaveTxt?: string; }>;
-    timer?: { inicio: number; autor: string; parado?: number; motivo?: string; };
+    // liberado = RV de quem perdeu: pode pagar na hora
+    timer?: { inicio: number; autor: string; parado?: number; motivo?: string; liberado?: number; };
+    vencedor?: { ids: string[]; nome?: string; em: number; };   // "Vencedor definido!" do bot
+    rvPor?: string;                                  // quem pediu o RV que vale
+    pago?: { em: number; valor?: number; };          // você marcou como pago
+    ultima?: number;                                 // última mensagem no canal
+    bug?: number;                                    // "bugou", "sala bugada"...
+    cancelar?: number;                               // pedido de cancelar
+    golpeEm?: number;
+}
+
+/** fim do prazo de pagar: RV de quem perdeu libera na hora */
+function fimDoPrazo(f: Fila): number {
+    const prazo = (settings.store.tempoPagar || 3) * 60_000;
+    return f.timer!.liberado ?? f.timer!.inicio + prazo;
+}
+
+/** quem ganhou: o bot disse, ou quem mandou print + chave */
+const vencedores = (f: Fila) => [...(f.vencedor?.ids ?? []), ...(f.timer ? [f.timer.autor] : [])];
+
+/** "Vencedor definido!" / "vencedor: fulano" / "Vencedor: @fulano" */
+function vencedorDoBot(m: any, f: Fila): { ids: string[]; nome?: string; } | null {
+    const raw = textoDasEmbeds(m) + "\n" + textoDosComponentes(m.components).join("\n");
+    const i = raw.toLowerCase().search(/vencedor|ganhador|venceu/);
+    if (i < 0) return null;
+    const trecho = raw.slice(i, i + 400);
+    const ids = [...new Set([...trecho.matchAll(/<@!?(\d{15,})>/g)].map(x => x[1]))];
+    const nome = trecho.match(/(?:vencedor|ganhador)(?:\(es\)|es)?\s*[:\-–]\s*\**\s*@?([^\n*|·,<]{2,40})/i)?.[1]?.trim();
+    if (!ids.length && nome) {
+        // nome -> id: procura entre os jogadores que já apareceram na fila
+        const alvo = nome.toLowerCase();
+        for (const id of f.vistos ?? []) {
+            const u: any = UserStore.getUser(id);
+            const nomes = [u?.username, u?.globalName, u?.global_name].filter(Boolean).map((n: string) => n.toLowerCase());
+            if (nomes.some(n => n === alvo || alvo.includes(n) || n.includes(alvo))) ids.push(id);
+        }
+    }
+    return ids.length || nome ? { ids, nome } : null;
 }
 
 let analises: Analise[] = [];
@@ -368,6 +472,21 @@ function cpfValido(d: string): boolean {
     return dig(9) === +d[9] && dig(10) === +d[10];
 }
 
+// CNPJ numérico ou o novo alfanumérico (letras valem código - 48, igual à Receita)
+function cnpjValido(c: string): boolean {
+    c = c.toUpperCase();
+    if (!/^[A-Z0-9]{12}\d{2}$/.test(c) || /^(\w)\1+$/.test(c)) return false;
+    const val = (ch: string) => ch.charCodeAt(0) - 48;
+    const dig = (n: number) => {
+        const pesos = n === 12 ? [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2] : [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2];
+        let s = 0;
+        for (let i = 0; i < n; i++) s += val(c[i]) * pesos[i];
+        const r = s % 11;
+        return r < 2 ? 0 : 11 - r;
+    };
+    return dig(12) === +c[12] && dig(13) === +c[13];
+}
+
 function celularValido(d: string): boolean {
     if (d.length === 13 && d.startsWith("55")) d = d.slice(2);
     return d.length === 11 && /^[1-9][1-9]9/.test(d);
@@ -388,10 +507,15 @@ function extrairChave(texto: string): Chave | null {
     if (aleat) return { tipo: "aleatória", valor: aleat };
     // mensagem falando de id/sala/senha: números ali são do jogo
     const ehDoJogo = /(?<![\p{L}])(id|sala|senha|uid|nick|rodada|kill|abate)(?![\p{L}])/u.test(t);
-    const falaPix = /(?<![\p{L}])(pix|chave|cpf|cel|celular|telefone|tel|zap|whats)(?![\p{L}])/u.test(t);
+    const falaPix = /(?<![\p{L}])(pix|chave|cpf|cnpj|cel|celular|telefone|tel|zap|whats)(?![\p{L}])/u.test(t);
     // sem o número, a mensagem tem pouco texto? (chave costuma vir sozinha)
     const curta = (s: string) => t.replace(s, "").replace(/[^\p{L}]/gu, "").length <= 12;
 
+    // CNPJ: 00.000.000/0000-00 ou 00000000000000; alfanumérico só com a pontuação (12.ABC.345/01DE-35)
+    for (const x of texto.matchAll(/(?<![\w.])(\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}|[a-z0-9]{2}\.[a-z0-9]{3}\.[a-z0-9]{3}\/[a-z0-9]{4}-\d{2})(?![\w.])/gi)) {
+        const c = x[1].replace(/[^a-z0-9]/gi, "").toUpperCase();
+        if (cnpjValido(c) && !ehDoJogo && (falaPix || /cnpj/.test(t) || curta(x[1].toLowerCase()))) return { tipo: "cnpj", valor: c };
+    }
     // CPF: 000.000.000-00 ou 00000000000 (com dígito verificador válido)
     for (const x of t.matchAll(/(?<![\d.])(\d{3}\.?\d{3}\.?\d{3}-?\d{2})(?![\d.])/g)) {
         const d = x[1].replace(/\D/g, "");
@@ -462,9 +586,21 @@ function lerValor(s: string): number | undefined {
     return isFinite(v) && v > 0 ? Math.round(v * 100) / 100 : undefined;
 }
 
-const TIPO_ICONE: Record<string, string> = { "e-mail": "✉", "aleatória": "🔑", cpf: "🪪", celular: "📱" };
+const TIPO_ICONE: Record<string, string> = { "e-mail": "✉", "aleatória": "🔑", cpf: "🪪", cnpj: "🏢", celular: "📱" };
 
-function abrirQr(chave: Chave, nome: string, valorFila: number | undefined, canalNome: string) {
+/** chave escondida: 529.***.***-25 */
+function mascarar(c: Chave): string {
+    const v = c.valor ?? "";
+    switch (c.tipo) {
+        case "cpf": return `${v.slice(0, 3)}.***.***-${v.slice(9)}`;
+        case "cnpj": return `${v.slice(0, 2)}.***.***/****-${v.slice(12)}`;
+        case "celular": return `+55 ${v.slice(3, 5)} 9****-${v.slice(-4)}`;
+        case "e-mail": { const [u, d] = v.split("@"); return `${u.slice(0, 2)}***@${d}`; }
+        default: return v.length > 14 ? `${v.slice(0, 8)}…${v.slice(-4)}` : v;
+    }
+}
+
+function abrirQr(chave: Chave, nome: string, valorFila: number | undefined, canalNome: string, channelId?: string) {
     fecharQr();
     let valor = valorFila;
     let codigo = "";
@@ -517,23 +653,50 @@ function abrirQr(chave: Chave, nome: string, valorFila: number | undefined, cana
     moldura.append(img);
     const legenda = el("div", "pm-qr-legenda");
 
-    // chave
-    const chaveBox = el("button", "pm-qr-chave");
-    chaveBox.title = "Copiar só a chave";
-    chaveBox.append(el("span", "pm-qr-chave-ic", TIPO_ICONE[chave.tipo] ?? "🔑"),
-        el("span", "pm-qr-chave-txt", chave.valor!), el("span", "pm-qr-chave-tipo", chave.tipo));
-    chaveBox.onclick = () => navigator.clipboard.writeText(chave.valor!).then(() => {
-        chaveBox.classList.add("pm-ok"); setTimeout(() => chaveBox.classList.remove("pm-ok"), 1200);
+    // chave (escondida; o olho mostra; clicar copia a chave inteira)
+    const chaveBox = el("div", "pm-qr-chave");
+    let mostrando = false;
+    const chaveTxt = el("span", "pm-qr-chave-txt", mascarar(chave));
+    chaveTxt.title = "Copiar só a chave";
+    const olho = el("span", "pm-qr-olho", "👁");
+    olho.title = "Mostrar / esconder a chave";
+    olho.onclick = () => { mostrando = !mostrando; chaveTxt.textContent = mostrando ? chave.valor! : mascarar(chave); };
+    chaveBox.append(el("span", "pm-qr-chave-ic", TIPO_ICONE[chave.tipo] ?? "🔑"), chaveTxt, el("span", "pm-qr-chave-tipo", chave.tipo), olho);
+    chaveTxt.onclick = () => navigator.clipboard.writeText(chave.valor!).then(() => {
+        chaveBox.classList.add("pm-ok");
+        const antes = chaveTxt.textContent;
+        chaveTxt.textContent = "✓ chave copiada";
+        setTimeout(() => { chaveBox.classList.remove("pm-ok"); chaveTxt.textContent = antes; }, 1200);
     });
 
-    // botão principal
-    const copiar = el("button", "pm-qr-copiar", "Copiar Pix Copia e Cola");
-    copiar.onclick = () => navigator.clipboard.writeText(codigo).then(() => {
-        copiar.textContent = "✓ Copiado!"; copiar.classList.add("pm-ok");
-        setTimeout(() => { copiar.textContent = "Copiar Pix Copia e Cola"; copiar.classList.remove("pm-ok"); }, 1500);
+    // botão principal: copia e cola (Enter também copia)
+    const ROTULO = "📋 Copiar Pix Copia e Cola";
+    const copiar = el("button", "pm-qr-copiar", ROTULO);
+    const copiarCodigo = () => navigator.clipboard.writeText(codigo).then(() => {
+        copiar.textContent = valor ? `✓ Copiado · R$ ${reais(valor)}` : "✓ Copiado!"; copiar.classList.add("pm-ok");
+        setTimeout(() => { copiar.textContent = ROTULO; copiar.classList.remove("pm-ok"); }, 1600);
+        log(`copia e cola copiado (${chave.tipo}${valor ? `, R$ ${reais(valor)}` : ""})`);
     });
+    copiar.onclick = copiarCodigo;
+    const previa = el("div", "pm-qr-previa");
+    previa.title = "Código Pix Copia e Cola";
 
-    const aviso = el("div", "pm-qr-aviso", "Confira o nome do recebedor no app do banco antes de confirmar.");
+    // pago: nunca paga a mesma fila duas vezes
+    const fila = channelId ? filas[channelId] : undefined;
+    const jaPago = el("div", "pm-qr-japago");
+    const pagoBt = el("button", "pm-qr-pagobt");
+    const desenharPago = () => {
+        const pg = channelId ? filas[channelId]?.pago : undefined;
+        pagoBt.textContent = pg ? `✓ Pago às ${hora(pg.em)}` : "Marcar como pago";
+        pagoBt.disabled = !!pg || !channelId;
+        jaPago.textContent = pg ? `⚠ Essa fila já foi marcada como paga às ${hora(pg.em)}${pg.valor ? ` (R$ ${reais(pg.valor)})` : ""}` : "";
+        jaPago.style.display = pg ? "" : "none";
+    };
+    pagoBt.onclick = () => { if (channelId && marcarPago(channelId, valor)) desenharPago(); };
+    desenharPago();
+    if (fila?.pago) log("QR aberto numa fila que já foi paga");
+
+    const aviso = el("div", "pm-qr-aviso", "Confira o nome do recebedor no app do banco antes de confirmar. Enter copia.");
 
     function gerar() {
         codigo = pixCopiaECola(chave.valor!, nome, valor);
@@ -541,6 +704,7 @@ function abrirQr(chave: Chave, nome: string, valorFila: number | undefined, cana
         qr.addData(codigo);
         qr.make();
         img.src = qr.createDataURL(8, 0);
+        previa.textContent = codigo;
         img.classList.remove("pm-qr-pisca"); void img.offsetWidth; img.classList.add("pm-qr-pisca");
         legenda.textContent = valor ? `R$ ${reais(valor)}` : "Valor livre";
         legenda.classList.toggle("pm-livre", !valor);
@@ -552,9 +716,13 @@ function abrirQr(chave: Chave, nome: string, valorFila: number | undefined, cana
         t = setTimeout(() => { valor = lerValor(input.value); gerar(); }, 250);
     };
     input.onblur = () => { input.value = valor ? reais(valor) : ""; };
-    input.onkeydown = ev => { if (ev.key === "Enter") input.blur(); ev.stopPropagation(); };
+    input.onkeydown = ev => { if (ev.key === "Enter") { input.blur(); copiarCodigo(); } ev.stopPropagation(); };
+    fundo.addEventListener("keydown", ev => { if (ev.key === "Enter" && ev.target === fundo) copiarCodigo(); });
+    const tam = Math.min(400, Math.max(140, settings.store.tamanhoQr || 236));
+    img.style.width = img.style.height = `${tam}px`;
+    card.style.width = `${tam + 64}px`;
 
-    card.append(topo, caixaValor, chips, moldura, legenda, chaveBox, copiar, aviso);
+    card.append(topo, jaPago, caixaValor, chips, moldura, legenda, chaveBox, copiar, previa, pagoBt, aviso);
     fundo.append(card);
     document.body.append(fundo);
     popupQr = fundo;
@@ -572,7 +740,7 @@ function BotaoQr({ message, chave }: { message: any; chave: Chave; }) {
         const doBot = message.author?.bot ? textoDasEmbeds(message).match(/R\$\s*(\d+(?:\.\d{3})*),(\d{2})/) : null;
         const v = doBot ? [, doBot[1].replace(/\./g, ""), doBot[2]] : canal?.name?.match(VALOR_RE);
         if (v) valor = parseFloat(`${v[1]}.${v[2]}`) || undefined;
-        abrirQr(chave, nome, valor, canal?.name ?? "");
+        abrirQr(chave, nome, valor, canal?.name ?? "", message.channel_id);
     };
     return React.createElement("button", { className: "pm-vitoria pm-qrbt", onClick: clicar }, "▦ QR Pix");
 }
@@ -660,6 +828,8 @@ function mudarStatus(channelId: string, s: Status) {
     if (!a) return;
     a.status = s;
     log(`#${a.canal} -> ${s}`);
+    historico.decisoes.push({ canal: a.canal, status: s, em: Date.now() });
+    salvarHistorico();
     salvar(); atualizar();
 }
 
@@ -761,6 +931,7 @@ function processarFila(m: any) {
     const f: Fila = filas[m.channel_id] ??= { hist: {} };
     f.nome = canal?.name ?? f.nome;
     let mudou = false;
+    if (agora > (f.ultima ?? 0)) f.ultima = agora;
 
     // jogador marcado como golpe apareceu nessa fila?
     const eu0 = UserStore.getCurrentUser()?.id;
@@ -770,6 +941,7 @@ function processarFila(m: any) {
         if (!f.vistos.includes(id)) { f.vistos.push(id); mudou = true; }
         if (golpistas[id] && !(f.golpe ??= []).includes(id)) {
             f.golpe.push(id);
+            f.golpeEm = agora;
             log(`#${canal?.name}: jogador marcado como golpe na fila (${golpistas[id].nome})`);
             mudou = true;
         }
@@ -801,6 +973,25 @@ function processarFila(m: any) {
             setarPix("0/2");
         }
         if (t.includes("pagamento confirmado") && !/falta confirmar|ainda n[ãa]o confirmou/.test(t)) f.pixOk = true;
+
+        // "Vencedor definido!": guarda quem ganhou (RV dele não vale; se já mandou a chave, começa o prazo)
+        if (/vencedor definido|vencedor\s*:|ganhador\s*:|venceu a partida|vit[óo]ria definida/.test(t)) {
+            const v = vencedorDoBot(m, f);
+            if (v && (JSON.stringify(v.ids) !== JSON.stringify(f.vencedor?.ids) || v.nome !== f.vencedor?.nome)) {
+                f.vencedor = { ...v!, em: agora };
+                log(`#${canal?.name}: vencedor definido pelo bot (${v!.nome ?? v!.ids.join(",")})`);
+                mudou = true;
+                const comChave = v!.ids.find(id => f.hist[id]?.chave);
+                if (comChave && !f.timer && !f.pago && !analises.some(a => a.channelId === m.channel_id)) {
+                    const u: any = UserStore.getUser(comChave);
+                    f.timer = {
+                        inicio: agora, autor: comChave,
+                        motivo: `Bot definiu ${u?.globalName ?? u?.username ?? v!.nome ?? "o vencedor"} + chave (${f.hist[comChave].chaveTxt})`
+                    };
+                    if (f.rvPor && f.rvPor !== comChave) f.timer.liberado = agora;
+                }
+            }
+        }
 
         // sala criada/iniciada: pagamento já resolvido e RECRIAR atendido
         if (/a sala foi criada|sala criada|sala liberada|sala iniciada|iniciando a partida|partida iniciando/.test(t)) {
@@ -836,7 +1027,25 @@ function processarFila(m: any) {
             mudou = true;
         }
         if (temPalavra(texto, settings.store.palavrasReembolso, "inicio")) { f.reembolso = agora; mudou = true; }
-        if (temPalavra(texto, settings.store.palavrasRv)) { f.rv = agora; mudou = true; }
+        if (temPalavra(texto, settings.store.palavrasRv)) {
+            const venc = vencedores(f);
+            if (venc.includes(autor.id)) {
+                log(`#${canal?.name}: RV do vencedor ignorado`);
+            } else {
+                f.rv = agora;
+                mudou = true;
+                // quem perdeu pediu RV = aceitou a derrota: libera o pagamento na hora
+                if (venc.length) {
+                    f.rvPor = autor.id;
+                    if (f.timer && !f.timer.parado && !f.timer.liberado) {
+                        f.timer.liberado = agora;
+                        log(`#${canal?.name}: RV de quem perdeu, pagamento liberado`);
+                    }
+                }
+            }
+        }
+        if (temPalavra(texto, settings.store.palavrasBug)) { f.bug = agora; mudou = true; }
+        if (temPalavra(texto, settings.store.palavrasCancelar)) { f.cancelar = agora; mudou = true; }
         // "cria"/"criar" sozinho só conta como pedido no começo da frase ("cria aí"), não gíria ("é cria")
         const pedeCriar = texto.split(/[.!?\n]+/).some(fr => /^(cria|criar)(\s|$)/.test(limparTexto(fr)));
         if (pedeCriar || temPalavra(texto, settings.store.palavrasRecriar)) { f.recriar ??= agora; mudou = true; }
@@ -863,11 +1072,15 @@ function processarFila(m: any) {
     const novoPar = h.img && h.chave ? Math.max(h.img, h.chave) : 0;
     // começa se não tem prazo, ou se o anterior foi parado e chegou print + chave novos depois disso
     const podeComecar = !f.timer || (!!f.timer.parado && novoPar > f.timer.parado);
-    if (podeComecar && h.img && h.chave && Math.abs(h.img - h.chave) <= 5 * 60_000 && !temAnalise) {
+    // vencedor apontado pelo bot só precisa da chave
+    const ehVencedor = !!f.vencedor?.ids.includes(autor.id);
+    const parOk = h.img && h.chave && Math.abs(h.img - h.chave) <= 5 * 60_000;
+    if (podeComecar && !f.pago && (parOk || (ehVencedor && h.chave)) && !temAnalise) {
         f.timer = {
-            inicio: Math.max(h.img, h.chave), autor: autor.id,
-            motivo: `${autor.globalName ?? autor.global_name ?? autor.username} mandou print + chave (${h.chaveTxt})`
+            inicio: parOk ? Math.max(h.img!, h.chave!) : h.chave!, autor: autor.id,
+            motivo: `${autor.globalName ?? autor.global_name ?? autor.username} mandou ${parOk ? "print + " : ""}chave (${h.chaveTxt})`
         };
+        if (f.rvPor && f.rvPor !== autor.id) f.timer.liberado = f.timer.inicio;
         log(`#${canal?.name}: histórico + chave recebidos, prazo começou`);
         mudou = true;
     }
@@ -895,7 +1108,50 @@ function limparFlag(channelId: string, k: string) {
     if (k === "alerta") f.resp = Date.now();
     if (k === "golpe") f.golpeOculto = true;
     if (k === "timer" && f.timer) f.timer.parado = Date.now();
+    if (k === "pago") { desfazerPago(channelId); return; }
     salvarFilas(); agendarMarcacao();
+}
+
+/* ================= pago + histórico (resumo do dia) ================= */
+interface Pago { channelId: string; canal: string; valor?: number; em: number; }
+interface Decisao { canal: string; status: Status; em: number; }
+let historico: { pagos: Pago[]; decisoes: Decisao[]; } = { pagos: [], decisoes: [] };
+
+function salvarHistorico() {
+    // guarda só os últimos 8 dias
+    const limite = Date.now() - 8 * 86_400_000;
+    historico.pagos = historico.pagos.filter(p => p.em > limite);
+    historico.decisoes = historico.decisoes.filter(d => d.em > limite);
+    DataStore.set(HIST_KEY, historico).catch(e => log("erro ao salvar histórico", e));
+}
+
+function valorNumDoCanal(nome: string): number | undefined {
+    const m = (nome ?? "").match(VALOR_RE);
+    return m ? parseFloat(`${m[1]}.${m[2]}`) || undefined : undefined;
+}
+
+/** marca a fila como paga; false se já estava */
+function marcarPago(channelId: string, valor?: number): boolean {
+    const canal: any = ChannelStore.getChannel(channelId);
+    const f: Fila = filas[channelId] ??= { hist: {}, nome: canal?.name };
+    if (f.pago) return false;
+    const v = valor ?? valorNumDoCanal(canal?.name ?? f.nome ?? "");
+    f.pago = { em: Date.now(), valor: v };
+    if (f.timer && !f.timer.parado) f.timer.parado = Date.now();
+    historico.pagos.push({ channelId, canal: canal?.name ?? f.nome ?? channelId, valor: v, em: Date.now() });
+    log(`#${canal?.name}: marcado como pago${v ? ` (R$ ${reais(v)})` : ""}`);
+    salvarHistorico(); salvarFilas(); atualizar();
+    return true;
+}
+
+function desfazerPago(channelId: string) {
+    const f = filas[channelId];
+    if (!f?.pago) return;
+    const em = f.pago.em;
+    delete f.pago;
+    historico.pagos = historico.pagos.filter(p => !(p.channelId === channelId && p.em === em));
+    log(`#${f.nome}: pagamento desfeito`);
+    salvarHistorico(); salvarFilas(); atualizar();
 }
 
 interface Etiqueta { k: string; txt: string; cls: string; dica?: string; }
@@ -908,35 +1164,41 @@ function etiquetasDoCanal(id: string): Etiqueta[] {
         out.push({ k: "st-" + st, txt: STATUS_TEXTO[st], cls: "pm-tag-" + st });
     }
     const f = filas[id];
-    if (f?.golpe?.length && !f.golpeOculto) {
+    if (f?.golpe?.length && !f.golpeOculto && settings.store.tagGolpe) {
         const nomes = f.golpe.map(g => golpistas[g]?.nome ?? g).join(", ");
         out.unshift({ k: "golpe", txt: "⚠ GOLPE?", cls: "pm-tag-golpe", dica: `Possível golpe: ${nomes}` });
     }
     if (f) {
-        // "!" = alguma pendência (dúvida, reembolso, rv, pix, prazo estourado) há mais de X min sem você responder
-        const prazo = (settings.store.tempoPagar || 3) * 60_000;
-        const estouro = f.timer && !f.timer.parado ? f.timer.inicio + prazo : undefined;
+        // "!" = alguma pendência (dúvida, reembolso, rv, pix, pagar) há mais de X min sem você responder
+        const s = settings.store;
+        const estouro = f.timer && !f.timer.parado && !f.pago ? fimDoPrazo(f) : undefined;
         const pend = [f.duvida, f.reembolso, f.rv, f.recriar, f.pixDesde, estouro]
             .filter((t): t is number => !!t && t > (f.resp ?? 0) && t <= Date.now());
         if (pend.length && Date.now() - Math.min(...pend) > (settings.store.tempoAlerta || 5) * 60_000)
             out.unshift({ k: "alerta", txt: "!", cls: "pm-tag-alerta" });
 
-        if (f.timer && !f.timer.parado) {
-            const resta = f.timer.inicio + prazo - Date.now();
+        if (f.pago) {
+            if (s.tagPago) out.push({
+                k: "pago", txt: "PAGO ✓", cls: "pm-tag-pago",
+                dica: `Marcado como pago às ${hora(f.pago.em)}${f.pago.valor ? ` (R$ ${reais(f.pago.valor)})` : ""} · botão direito desfaz`
+            });
+        } else if (f.timer && !f.timer.parado && s.tagPagar) {
+            const resta = fimDoPrazo(f) - Date.now();
+            const dica = f.timer.motivo + (f.timer.liberado ? " · RV de quem perdeu: pode pagar" : "");
             out.push(resta > 0
-                ? { k: "timer", txt: `PAGAR EM ${mmss(resta)}`, cls: "pm-tag-timer", dica: f.timer.motivo }
-                : { k: "timer", txt: `ATRASADO ${mmss(-resta)}`, cls: "pm-tag-atrasado", dica: f.timer.motivo });
+                ? { k: "timer", txt: `PAGAR EM ${mmss(resta)}`, cls: "pm-tag-timer", dica }
+                : { k: "timer", txt: "PAGAR", cls: "pm-tag-pagar", dica });
         }
-        if (f.pix) out.push({ k: "pix", txt: `PIX ${f.pix}`, cls: "pm-tag-pix" });
-        if (f.reembolso) out.push({ k: "reembolso", txt: "REEMBOLSO", cls: "pm-tag-reembolso" });
-        if (f.duvida) out.push({ k: "duvida", txt: "DÚVIDA", cls: "pm-tag-duvida", dica: f.duvidaTxt ? `Dúvida de ${f.duvidaTxt}` : undefined });
-        if (f.rv) out.push({ k: "rv", txt: "RV", cls: "pm-tag-rv" });
-        if (f.recriar) out.push({ k: "recriar", txt: "RECRIAR", cls: "pm-tag-recriar" });
+        if (f.pix && s.tagPix) out.push({ k: "pix", txt: `PIX ${f.pix}`, cls: "pm-tag-pix" });
+        if (f.reembolso && s.tagReembolso) out.push({ k: "reembolso", txt: "REEMBOLSO", cls: "pm-tag-reembolso" });
+        if (f.duvida && s.tagDuvida) out.push({ k: "duvida", txt: "DÚVIDA", cls: "pm-tag-duvida", dica: f.duvidaTxt ? `Dúvida de ${f.duvidaTxt}` : undefined });
+        if (f.rv && s.tagRv) out.push({ k: "rv", txt: "RV", cls: "pm-tag-rv" });
+        if (f.recriar && s.tagRecriar) out.push({ k: "recriar", txt: "RECRIAR", cls: "pm-tag-recriar" });
     }
     return out;
 }
 
-const temTimerAtivo = () => Object.values(filas).some(f => f.timer && !f.timer.parado);
+const temTimerAtivo = () => Object.values(filas).some(f => f.timer && !f.timer.parado && !f.pago);
 
 /* ================= tickets ================= */
 function tirarTicket(channelId: string) {
@@ -1045,6 +1307,330 @@ const verificarCanais = seguro("verificarCanais", () => {
     }
 });
 
+/* ================= avisos na direita ================= */
+type TipoAviso = "pagar" | "analise" | "bug" | "cancelar" | "inativa" | "golpe";
+interface Aviso { id: string; tipo: TipoAviso; channelId: string; guildId?: string; titulo: string; texto: string; desde: number; link?: string; }
+
+const AVISO_TITULO: Record<TipoAviso, string> = {
+    pagar: "Fila para pagar", analise: "Análise parada", bug: "Sala bugada",
+    cancelar: "Pedido de cancelar", inativa: "Fila inativa", golpe: "Pessoa suspeita"
+};
+const AVISO_COR: Record<TipoAviso, string> = {
+    pagar: "#23a55a", analise: "#f0b232", bug: "#e67e22", cancelar: "#c03537", inativa: "#949ba4", golpe: "#f23f43"
+};
+
+// aviso que você marcou como lido (id -> "desde" daquele aviso); volta se acontecer de novo
+let lidos: Record<string, number> = {};
+let sigAvisos = "";
+
+function marcarLido(a: Aviso) {
+    lidos[a.id] = a.desde;
+    // limpa lidos de canais que não existem mais
+    for (const k of Object.keys(lidos)) if (!ChannelStore.getChannel(k.split(":")[1])) delete lidos[k];
+    DataStore.set(LIDOS_KEY, lidos).catch(e => log("erro ao salvar avisos lidos", e));
+    sigAvisos = "";
+    desenharPainel();
+}
+
+const nomeCurto = (n: string) => n.replace(/^[^\p{L}\p{N}]+/u, "").trim() || n;
+const minDesde = (t: number) => Math.max(0, Math.floor((Date.now() - t) / 60_000));
+
+function calcularAvisos(): Aviso[] {
+    const s = settings.store;
+    if (!s.avisos) return [];
+    const out: Aviso[] = [];
+    const agora = Date.now();
+    const add = (a: Omit<Aviso, "id">) => {
+        const id = `${a.tipo}:${a.channelId}`;
+        if ((lidos[id] ?? 0) >= a.desde) return;
+        out.push({ ...a, id });
+    };
+
+    for (const [id, f] of Object.entries(filas)) {
+        const canal: any = ChannelStore.getChannel(id);
+        if (!canal) continue;
+        const base = { channelId: id, guildId: canal.guild_id, titulo: nomeCurto(canal.name) };
+        const valor = valorNumDoCanal(canal.name);
+        const num = canal.name.match(/(\d+)\D*$/)?.[1];
+        const tituloValor = valor ? `R$ ${reais(valor)}${num ? ` · ${num}` : ""}` : base.titulo;
+
+        if (s.avisoPagar && f.timer && !f.timer.parado && !f.pago) {
+            const fim = fimDoPrazo(f);
+            if (fim <= agora) add({ ...base, tipo: "pagar", titulo: tituloValor, desde: fim, texto: `${minDesde(fim)} min sem pagar` });
+        }
+        if (s.avisoBug && f.bug && f.bug > (f.resp ?? 0) && agora - f.bug < 3 * 3_600_000)
+            add({ ...base, tipo: "bug", desde: f.bug, texto: `Disseram que bugou · há ${minDesde(f.bug)} min` });
+        if (s.avisoCancelar && f.cancelar && f.cancelar > (f.resp ?? 0) && agora - f.cancelar < 3 * 3_600_000)
+            add({ ...base, tipo: "cancelar", desde: f.cancelar, texto: `Pediram para cancelar · há ${minDesde(f.cancelar)} min` });
+        if (s.avisoGolpe && f.golpe?.length && !f.golpeOculto) {
+            const nomes = f.golpe.map(g => golpistas[g]?.nome ?? g).join(", ");
+            add({ ...base, tipo: "golpe", desde: f.golpeEm ?? 1, texto: `Marcado como golpe: ${nomes}` });
+        }
+        // fila que teve movimento nas últimas 3h, ficou parada e não foi paga
+        const parada = f.ultima ? agora - f.ultima : 0;
+        if (s.avisoInativa && f.ultima && !f.pago && parada > (s.tempoInativa || 10) * 60_000 && parada < 3 * 3_600_000)
+            add({ ...base, tipo: "inativa", desde: f.ultima, texto: `Sem mensagem há ${minDesde(f.ultima)} min` });
+    }
+
+    if (s.avisoAnalise) {
+        for (const a of analises) {
+            if ((a.status ?? "pendente") !== "pendente" || a.entrouEm) continue;
+            if (agora - a.pedidaEm < (s.tempoAnaliseParada || 5) * 60_000) continue;
+            add({
+                tipo: "analise", channelId: a.channelId, guildId: a.guildId, titulo: nomeCurto(a.canal), link: a.link,
+                desde: a.pedidaEm, texto: `Pedida às ${hora(a.pedidaEm)} · ${minDesde(a.pedidaEm)} min parada`
+            });
+        }
+    }
+    return out.sort((a, b) => a.desde - b.desde);
+}
+
+function caixasAvisos(avisos: Aviso[]): HTMLElement[] {
+    const grupos = new Map<TipoAviso, Aviso[]>();
+    for (const a of avisos) {
+        if (!grupos.has(a.tipo)) grupos.set(a.tipo, []);
+        grupos.get(a.tipo)!.push(a);
+    }
+    const out: HTMLElement[] = [];
+    for (const [tipo, lst] of grupos) {
+        const caixa = el("div", "pm-caixa pm-aviso");
+        caixa.style.setProperty("--pm-av", AVISO_COR[tipo]);
+        const topo = el("div", "pm-topo");
+        const titulo = el("span", "pm-av-titulo");
+        titulo.append(el("span", "pm-av-bola"), document.createTextNode(AVISO_TITULO[tipo]));
+        topo.append(titulo, el("span", "pm-av-cont", String(lst.length)));
+        topo.onclick = () => caixa.classList.toggle("pm-min");
+        const corpo = el("div", "pm-lista");
+        for (const a of lst) {
+            const item = el("div", "pm-av-item");
+            const txt = el("div", "pm-av-txt");
+            const nome = el("div", "pm-av-nome", a.titulo);
+            nome.onclick = () => irPara(a.guildId, a.channelId);
+            txt.append(nome, el("div", "pm-av-sub", a.texto));
+            const bts = el("div", "pm-av-bts");
+            const abrir = el("button", "pm-av-ir", "⇥");
+            abrir.title = "Ir para o canal";
+            abrir.onclick = () => irPara(a.guildId, a.channelId);
+            bts.append(abrir);
+            if (tipo === "pagar") {
+                const pago = el("button", "pm-av-pago", "Pago");
+                pago.title = "Marcar como pago";
+                pago.onclick = () => marcarPago(a.channelId);
+                bts.append(pago);
+            }
+            if (tipo === "analise" && a.link) {
+                const entrar = el("button", "pm-av-pago", "Entrar");
+                entrar.onclick = () => { abrirLink(a.link!); marcarEntrou(a.channelId); };
+                bts.append(entrar);
+            }
+            const lido = el("button", "pm-av-lido", "Lido");
+            lido.onclick = () => marcarLido(a);
+            bts.append(lido);
+            item.append(txt, bts);
+            corpo.append(item);
+        }
+        caixa.append(topo, corpo);
+        out.push(caixa);
+    }
+    return out;
+}
+
+/* ---------- alerta de Pague aqui / renovação (meio da tela + sirene) ---------- */
+const alertados: Record<string, number> = {};
+let popupAlerta: HTMLDivElement | null = null;
+
+function ehPagueAqui(canal: any): boolean {
+    const nome = (canal?.name ?? "").toLowerCase();
+    return !!nome && lista(settings.store.palavrasPagueAqui).some(p => nome.includes(p));
+}
+
+function sirene() {
+    try {
+        const ctx = new AudioContext();
+        const o = ctx.createOscillator(), g = ctx.createGain();
+        o.type = "sawtooth";
+        g.gain.value = 0.06;
+        o.connect(g); g.connect(ctx.destination);
+        const t = ctx.currentTime;
+        for (let i = 0; i < 6; i++) {
+            o.frequency.setValueAtTime(650, t + i * 0.5);
+            o.frequency.linearRampToValueAtTime(1100, t + i * 0.5 + 0.25);
+            o.frequency.linearRampToValueAtTime(650, t + i * 0.5 + 0.5);
+        }
+        o.start(t); o.stop(t + 3);
+        o.onended = () => ctx.close();
+    } catch (e) { log("erro na sirene", e); }
+}
+
+function alertaPagueAqui(canal: any) {
+    if (!settings.store.alertaPagueAqui || !canal?.id) return;
+    if (Date.now() - (alertados[canal.id] ?? 0) < 10 * 60_000) return; // no máximo 1 a cada 10 min por canal
+    alertados[canal.id] = Date.now();
+    popupAlerta?.remove();
+    const fundo = el("div", "pm-alerta-fundo") as HTMLDivElement;
+    const card = el("div", "pm-alerta");
+    const ir = el("button", "pm-alerta-ir", "Ir para o canal");
+    ir.onclick = () => { irPara(canal.guild_id, canal.id); fechar(); };
+    const fecharBt = el("button", "pm-alerta-fechar", "Fechar");
+    const fechar = () => { fundo.remove(); if (popupAlerta === fundo) popupAlerta = null; };
+    fecharBt.onclick = fechar;
+    const bts = el("div", "pm-alerta-bts");
+    bts.append(ir, fecharBt);
+    card.append(el("div", "pm-alerta-ic", "🚨"), el("div", "pm-alerta-tit", "Pague aqui / renovação"),
+        el("div", "pm-alerta-sub", `#${nomeCurto(canal.name)}`), bts);
+    fundo.append(card);
+    fundo.onclick = ev => { if (ev.target === fundo) fechar(); };
+    document.body.append(fundo);
+    popupAlerta = fundo;
+    if (settings.store.somAlerta) sirene();
+    log(`alerta de pague aqui: #${canal.name}`);
+}
+
+/* ================= resumo do dia (Ctrl+Alt+R) ================= */
+let popupResumo: HTMLDivElement | null = null;
+
+function fecharResumo() { popupResumo?.remove(); popupResumo = null; }
+
+/** taxa de uma fila: "0,50" (reais) ou "10%" */
+function taxaDe(valor: number | undefined): number {
+    const t = (settings.store.taxaFila ?? "").trim();
+    if (!t) return 0;
+    if (t.endsWith("%")) return valor ? Math.round(valor * (parseFloat(t.replace(",", ".")) || 0)) / 100 : 0;
+    return lerValor(t) ?? 0;
+}
+
+function dadosResumo() {
+    const ini = new Date(); ini.setHours(0, 0, 0, 0);
+    const pagos = historico.pagos.filter(p => p.em >= ini.getTime()).sort((a, b) => a.em - b.em);
+    const totalPago = pagos.reduce((s, p) => s + (p.valor ?? 0), 0);
+    const faltam = Object.entries(filas)
+        .filter(([id, f]) => f.timer && !f.timer.parado && !f.pago && ChannelStore.getChannel(id))
+        .map(([id]) => ({ canal: (ChannelStore.getChannel(id) as any).name as string, valor: valorNumDoCanal((ChannelStore.getChannel(id) as any).name) }));
+    const totalFalta = faltam.reduce((s, f) => s + (f.valor ?? 0), 0);
+    const taxas = pagos.map(p => taxaDe(p.valor));
+    const totalTaxa = taxas.reduce((s, t) => s + t, 0);
+    const dec = historico.decisoes.filter(d => d.em >= ini.getTime());
+    return { pagos, totalPago, faltam, totalFalta, taxas, totalTaxa, ss: dec.filter(d => d.status === "ss").length, venc: dec.filter(d => d.status === "vencedor").length };
+}
+
+function textoResumo(): string {
+    const d = dadosResumo();
+    const linhas = [
+        `📊 Resumo ${new Date().toLocaleDateString("pt-BR")}`,
+        `Filas pagas: ${d.pagos.length}`,
+        `Total pago: R$ ${reais(d.totalPago)}`,
+        `Falta pagar: ${d.faltam.length}${d.faltam.length ? ` (R$ ${reais(d.totalFalta)})` : ""}`
+    ];
+    if (settings.store.taxaFila?.trim()) linhas.push(`Minha taxa: R$ ${reais(d.totalTaxa)}`);
+    if (d.ss || d.venc) linhas.push(`Análises: ${d.ss + d.venc} (${d.ss} SS, ${d.venc} vencedor)`);
+    if (d.pagos.length) {
+        linhas.push("", "Filas:");
+        d.pagos.forEach((p, i) => linhas.push(`${hora(p.em)} · ${nomeCurto(p.canal)} · ${p.valor ? `R$ ${reais(p.valor)}` : "?"}`
+            + (settings.store.taxaFila?.trim() ? ` · taxa R$ ${reais(d.taxas[i])}` : "")));
+    }
+    return linhas.join("\n");
+}
+
+function abrirResumo() {
+    if (popupResumo) { fecharResumo(); return; }
+    const d = dadosResumo();
+    const fundo = el("div", "pm-qr-fundo") as HTMLDivElement;
+    fundo.tabIndex = -1;
+    fundo.onclick = ev => { if (ev.target === fundo) fecharResumo(); };
+    fundo.onkeydown = ev => { if (ev.key === "Escape") fecharResumo(); };
+    const card = el("div", "pm-res");
+    const topo = el("div", "pm-qr-topo");
+    const esq = el("div");
+    esq.append(el("div", "pm-res-tit", "Resumo do dia"), el("div", "pm-qr-sub", new Date().toLocaleDateString("pt-BR", { weekday: "long", day: "2-digit", month: "2-digit" })));
+    const x = el("button", "pm-qr-x", "✕");
+    x.onclick = fecharResumo;
+    topo.append(esq, x);
+
+    const grade = el("div", "pm-res-grade");
+    const bloco = (rot: string, val: string, cls = "") => {
+        const b = el("div", "pm-res-bloco " + cls);
+        b.append(el("div", "pm-res-val", val), el("div", "pm-res-rot", rot));
+        grade.append(b);
+    };
+    bloco("filas pagas", String(d.pagos.length));
+    bloco("total pago", `R$ ${reais(d.totalPago)}`, "pm-res-verde");
+    bloco("falta pagar", d.faltam.length ? `${d.faltam.length} · R$ ${reais(d.totalFalta)}` : "0", d.faltam.length ? "pm-res-verm" : "");
+    if (settings.store.taxaFila?.trim()) bloco("sua taxa", `R$ ${reais(d.totalTaxa)}`, "pm-res-azul");
+    else bloco("análises", `${d.ss + d.venc}`);
+
+    const lst = el("div", "pm-res-lista");
+    if (!d.pagos.length) lst.append(el("div", "pm-vazio", "Nenhuma fila marcada como paga hoje. Use o botão Pago."));
+    d.pagos.forEach((p, i) => {
+        const l = el("div", "pm-res-linha");
+        l.append(el("span", "pm-res-h", hora(p.em)), el("span", "pm-res-n", nomeCurto(p.canal)),
+            el("span", "pm-res-v", p.valor ? `R$ ${reais(p.valor)}` : "?"));
+        if (settings.store.taxaFila?.trim()) l.append(el("span", "pm-res-t", `+${reais(d.taxas[i])}`));
+        lst.append(l);
+    });
+    if (d.faltam.length) {
+        lst.append(el("div", "pm-res-sep", "Falta pagar"));
+        for (const f of d.faltam) {
+            const l = el("div", "pm-res-linha pm-res-falta");
+            l.append(el("span", "pm-res-h", "—"), el("span", "pm-res-n", nomeCurto(f.canal)), el("span", "pm-res-v", f.valor ? `R$ ${reais(f.valor)}` : "?"));
+            lst.append(l);
+        }
+    }
+
+    const copiar = el("button", "pm-qr-copiar", "📋 Copiar resumo");
+    copiar.onclick = () => navigator.clipboard.writeText(textoResumo()).then(() => {
+        copiar.textContent = "✓ Copiado!"; copiar.classList.add("pm-ok");
+        setTimeout(() => { copiar.textContent = "📋 Copiar resumo"; copiar.classList.remove("pm-ok"); }, 1500);
+    });
+    card.append(topo, grade, lst, copiar, el("div", "pm-qr-aviso", "Ctrl+Alt+R abre e fecha · conta as filas marcadas como Pago"));
+    fundo.append(card);
+    document.body.append(fundo);
+    popupResumo = fundo;
+    fundo.focus();
+}
+
+function atalhoResumo(ev: KeyboardEvent) {
+    if (ev.ctrlKey && ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "r") {
+        ev.preventDefault();
+        abrirResumo();
+    }
+}
+
+/* ================= cores das etiquetas ================= */
+let estiloCores: HTMLStyleElement | null = null;
+
+function corValida(c: string | undefined, padrao: string) {
+    return c && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(c.trim()) ? c.trim() : padrao;
+}
+function textoPara(bg: string) {
+    let h = bg.slice(1);
+    if (h.length === 3) h = h.split("").map(x => x + x).join("");
+    const [r, g, b] = [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16));
+    return 0.299 * r + 0.587 * g + 0.114 * b > 150 ? "#000" : "#fff";
+}
+
+function aplicarCores() {
+    if (!estiloCores) return;
+    const s = settings.store;
+    const fundo = (cls: string, c: string | undefined, p: string) => {
+        const cor = corValida(c, p);
+        return `.pm-tag.${cls} { background: ${cor}; color: ${textoPara(cor)}; }`;
+    };
+    const alerta = corValida(s.corAlerta, "#f23f43");
+    const timer = corValida(s.corTimer, "#f0b232");
+    estiloCores.textContent = [
+        fundo("pm-tag-pagar", s.corPagar, "#23a55a"),
+        fundo("pm-tag-pendente", s.corAnalise, "#f0b232"),
+        fundo("pm-tag-pix", s.corPix, "#00a8fc"),
+        fundo("pm-tag-duvida", s.corDuvida, "#5865f2"),
+        fundo("pm-tag-reembolso", s.corReembolso, "#c03537"),
+        fundo("pm-tag-rv", s.corRv, "#3ba55c"),
+        fundo("pm-tag-recriar", s.corRecriar, "#e67e22"),
+        fundo("pm-tag-alerta", s.corAlerta, "#f23f43"),
+        `.pm-tag.pm-tag-timer { color: ${timer}; border-color: ${timer}; }`,
+        `.pm-tag.pm-tag-golpe { color: ${alerta}; border-color: ${alerta}; }`
+    ].join("\n");
+}
+
 /* ================= painel ================= */
 function caixaTickets() {
     const caixa = el("div", "pm-caixa pm-caixa-ticket");
@@ -1087,8 +1673,11 @@ const desenharPainel = seguro("desenharPainel", () => {
             e => log("erro ao copiar log", e)
         );
     };
+    const resumoBt = el("span", "pm-logbt", "resumo");
+    resumoBt.title = "Resumo do dia (Ctrl+Alt+R)";
+    resumoBt.onclick = ev => { ev.stopPropagation(); abrirResumo(); };
     const dir = el("span", "pm-dir");
-    dir.append(logBt, el("span", "pm-cont", String(ord.length)));
+    dir.append(resumoBt, logBt, el("span", "pm-cont", String(ord.length)));
     topo.append(el("span", undefined, "● Análises"), dir);
     topo.onclick = () => caixa.classList.toggle("pm-min");
     caixa.append(topo);
@@ -1140,7 +1729,9 @@ const desenharPainel = seguro("desenharPainel", () => {
     });
     caixa.append(corpo);
 
-    raiz.replaceChildren(caixa);
+    const avisos = calcularAvisos();
+    sigAvisos = assinaturaAvisos(avisos);
+    raiz.replaceChildren(...caixasAvisos(avisos), caixa);
     if (settings.store.tickets && tickets.length) raiz.append(caixaTickets());
 });
 
@@ -1187,6 +1778,8 @@ const marcarCanais = seguro("marcarCanais", () => {
         }));
     }
 });
+
+const assinaturaAvisos = (a: Aviso[]) => a.map(x => `${x.id}|${x.texto}`).join(";");
 
 function agendarMarcacao() {
     if (agendado) return;
@@ -1370,7 +1963,8 @@ const CSS = `
 .pm-tag-ss { background: #f23f43; color: #fff; cursor: default; }
 .pm-tag-vencedor { background: #23a55a; color: #fff; cursor: default; }
 .pm-tag-timer { background: #1e1f22; color: #f0b232; border-color: #f0b232; }
-.pm-tag-atrasado { background: #f23f43; color: #fff; animation: pm-pisca 1s infinite; }
+.pm-tag-pagar { background: #23a55a; color: #fff; }
+.pm-tag-pago { background: #2b2d31; color: #b5bac1; border-color: #4e5058; }
 .pm-tag-pix { background: #00a8fc; color: #000; }
 .pm-tag-reembolso { background: #c03537; color: #fff; }
 .pm-tag-duvida { background: #5865f2; color: #fff; }
@@ -1387,6 +1981,56 @@ const CSS = `
 .pm-vitoria:disabled { opacity: .6; cursor: default; }
 .pm-qrbt { color: #00a8fc; border-color: #00a8fc; }
 .pm-qrbt:hover { background: #00a8fc22 !important; }
+/* ---- resumo do dia ---- */
+.pm-res { width: 340px; padding: 16px; border-radius: 18px; color: #f2f3f5; background: linear-gradient(165deg, #1b1d2b 0%, #141518 50%, #111214 100%);
+  border: 1px solid #5865f255; box-shadow: 0 20px 60px rgb(0 0 0 / .6); font-family: var(--font-primary, sans-serif); animation: pm-sobe .18s ease-out; }
+.pm-res-tit { font-size: 18px; font-weight: 800; color: #c9cdfb; }
+.pm-res-grade { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 10px; }
+.pm-res-bloco { background: rgb(0 0 0 / .3); border: 1px solid rgb(255 255 255 / .06); border-radius: 12px; padding: 9px 10px; }
+.pm-res-val { font-size: 18px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.pm-res-rot { font-size: 10px; color: #949ba4; text-transform: uppercase; letter-spacing: .4px; }
+.pm-res-verde .pm-res-val { color: #3fd17b; }
+.pm-res-verm .pm-res-val { color: #ff6b6e; }
+.pm-res-azul .pm-res-val { color: #8ea1ff; }
+.pm-res-lista { max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
+.pm-res-linha { display: flex; gap: 8px; align-items: center; font-size: 12px; background: rgb(255 255 255 / .03); border-radius: 7px; padding: 5px 8px; }
+.pm-res-h { color: #80848e; font-variant-numeric: tabular-nums; font-size: 11px; }
+.pm-res-n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pm-res-v { font-weight: 700; font-variant-numeric: tabular-nums; }
+.pm-res-t { font-size: 10px; color: #8ea1ff; }
+.pm-res-falta .pm-res-v { color: #ff6b6e; }
+.pm-res-sep { font-size: 10px; color: #949ba4; text-transform: uppercase; margin: 6px 0 2px; }
+/* ---- avisos ---- */
+.pm-aviso { --pm-av: #23a55a; border-color: #2b2d31; background: #0b0c0ef5; }
+.pm-av-titulo { display: flex; align-items: center; gap: 7px; color: #f2f3f5 !important; }
+.pm-av-bola { width: 8px; height: 8px; border-radius: 50%; background: var(--pm-av); box-shadow: 0 0 8px var(--pm-av); }
+.pm-av-cont { background: #2b2d31; border-radius: 99px; padding: 0 7px; font-size: 11px; }
+.pm-av-item { display: flex; align-items: center; gap: 8px; background: #111214; border: 1px solid #1e1f22; border-left: 3px solid var(--pm-av);
+  border-radius: 9px; padding: 7px 8px; margin-bottom: 5px; }
+.pm-av-txt { flex: 1; min-width: 0; }
+.pm-av-nome { font-weight: 800; font-size: 13px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pm-av-nome:hover { text-decoration: underline; }
+.pm-av-sub { font-size: 10px; color: #80848e; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pm-av-bts { display: flex; gap: 4px; flex-shrink: 0; }
+.pm-av-bts button { background: transparent; color: #dbdee1; border: 1px solid #3f4147; border-radius: 7px; padding: 3px 7px;
+  font-size: 11px; font-weight: 700; cursor: pointer; }
+.pm-av-bts button:hover { border-color: #949ba4; color: #fff; }
+.pm-av-bts .pm-av-ir { border-color: #dbdee1; font-size: 12px; padding: 2px 8px; }
+.pm-av-bts .pm-av-pago { color: #23a55a; border-color: #23a55a; }
+.pm-av-bts .pm-av-pago:hover { background: #23a55a22; color: #23a55a; }
+/* ---- alerta pague aqui ---- */
+.pm-alerta-fundo { position: fixed; inset: 0; z-index: 10001; background: rgb(0 0 0 / .55); display: flex; align-items: center;
+  justify-content: center; animation: pm-fade .15s ease-out; }
+.pm-alerta { width: 320px; background: #111214; border: 2px solid #f23f43; border-radius: 16px; padding: 22px 18px; text-align: center;
+  color: #fff; box-shadow: 0 0 0 6px #f23f4322, 0 20px 60px #000a; animation: pm-sobe .18s ease-out, pm-borda 1s infinite; }
+.pm-alerta-ic { font-size: 40px; }
+.pm-alerta-tit { font-size: 20px; font-weight: 800; margin-top: 4px; }
+.pm-alerta-sub { font-size: 13px; color: #b5bac1; margin: 4px 0 16px; }
+.pm-alerta-bts { display: flex; gap: 8px; }
+.pm-alerta-bts button { flex: 1; padding: 9px; border-radius: 10px; font-weight: 800; cursor: pointer; font-size: 13px; }
+.pm-alerta-ir { background: #f23f43; color: #fff; border: 0; }
+.pm-alerta-fechar { background: transparent; color: #dbdee1; border: 1px solid #3f4147; }
+@keyframes pm-borda { 50% { border-color: #f23f4355; } }
 /* ---- respostas rápidas ---- */
 .pm-rap { position: fixed; z-index: 10000; width: 290px; max-height: 60vh; display: flex; flex-direction: column;
   background: #111214; color: #f2f3f5; border: 1px solid #2b2d31; border-radius: 12px; padding: 10px;
@@ -1459,6 +2103,16 @@ const CSS = `
 .pm-qr-copiar:active { transform: scale(.98); }
 .pm-qr-copiar.pm-ok { background: linear-gradient(180deg, #2dc770, #1f9c55); color: #fff; }
 .pm-qr-aviso { font-size: 10px; color: #6d6f78; text-align: center; margin-top: 8px; }
+.pm-qr-olho { cursor: pointer; font-size: 12px; opacity: .6; }
+.pm-qr-olho:hover { opacity: 1; }
+.pm-qr-previa { margin-top: 6px; font-family: var(--font-code, monospace); font-size: 9px; color: #6d6f78; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; user-select: all; }
+.pm-qr-pagobt { width: 100%; margin-top: 8px; padding: 7px; border-radius: 10px; cursor: pointer; font-size: 12px; font-weight: 700;
+  background: transparent; color: #23a55a; border: 1px solid #23a55a; }
+.pm-qr-pagobt:hover:not(:disabled) { background: #23a55a22; }
+.pm-qr-pagobt:disabled { color: #949ba4; border-color: #3f4147; cursor: default; }
+.pm-qr-japago { background: #f23f4322; border: 1px solid #f23f43; color: #ff8a8c; border-radius: 10px; padding: 7px 9px;
+  font-size: 11px; font-weight: 700; margin-bottom: 10px; }
 @keyframes pm-fade { from { opacity: 0; } }
 @keyframes pm-sobe { from { opacity: 0; transform: translateY(8px) scale(.97); } }
 `;
@@ -1522,12 +2176,20 @@ export default definePlugin({
             }), 3000);
             filas = (await DataStore.get<Record<string, Fila>>(FILA_KEY)) ?? {};
             golpistas = (await DataStore.get<typeof golpistas>(GOLPE_KEY)) ?? {};
-            respostas = (await DataStore.get<string[]>(RAPIDAS_KEY)) ?? [...RAPIDAS_PADRAO];
+            historico = (await DataStore.get<typeof historico>(HIST_KEY)) ?? { pagos: [], decisoes: [] };
+            lidos = (await DataStore.get<Record<string, number>>(LIDOS_KEY)) ?? {};
+            const salvas = await DataStore.get<string[]>(RAPIDAS_KEY);
+            const eraAntiga = salvas?.length === RAPIDAS_ANTIGAS.length && salvas.every((x, i) => x === RAPIDAS_ANTIGAS[i]);
+            respostas = salvas && !eraAntiga ? salvas : [...RAPIDAS_PADRAO];
         } catch (e) { log("erro ao carregar", e); }
 
         estilo = el("style");
         estilo.textContent = CSS;
         document.head.append(estilo);
+        estiloCores = el("style");
+        document.head.append(estiloCores);
+        aplicarCores();
+        document.addEventListener("keydown", atalhoResumo);
 
         raiz = el("div") as HTMLDivElement;
         raiz.id = "pm-raiz";
@@ -1539,7 +2201,11 @@ export default definePlugin({
         verificador = setInterval(verificarCanais, 60_000);
         // contagem do prazo: atualiza as etiquetas a cada segundo enquanto tiver prazo rodando
         // a cada segundo: contagem do prazo e o "!" de fila sem resposta
-        relogio = setInterval(() => { if (temTimerAtivo() || Object.keys(filas).length) agendarMarcacao(); }, 1000);
+        relogio = setInterval(seguro("relógio", () => {
+            if (temTimerAtivo() || Object.keys(filas).length) agendarMarcacao();
+            // avisos mudaram (prazo acabou, minutos passaram...)? redesenha o painel
+            if (assinaturaAvisos(calcularAvisos()) !== sigAvisos) desenharPainel();
+        }), 1000);
 
         log(`iniciado: ${analises.length} análise(s), ${tickets.length} ticket(s), ${Object.keys(filas).length} fila(s)`);
         atualizar();
@@ -1547,6 +2213,12 @@ export default definePlugin({
 
     stop() {
         fecharRapidas();
+        popupAlerta?.remove();
+        popupAlerta = null;
+        fecharResumo();
+        document.removeEventListener("keydown", atalhoResumo);
+        estiloCores?.remove();
+        estiloCores = null;
         if (verificador) clearInterval(verificador);
         if (relogio) clearInterval(relogio);
         verificador = relogio = null;
@@ -1567,6 +2239,13 @@ export default definePlugin({
             seguro("análise", processarAnalise)(message);
             seguro("fila", processarFila)(message);
             seguro("ticket", processarTicket)(message);
+            seguro("pague aqui", () => {
+                const c: any = ChannelStore.getChannel(message.channel_id);
+                if (ehPagueAqui(c) && meMarcou(message, c?.guild_id) && SelectedChannelStore.getChannelId() !== c.id) alertaPagueAqui(c);
+            })();
+        }),
+        CHANNEL_CREATE: seguro("CHANNEL_CREATE", ({ channel }: any) => {
+            if (channel?.guild_id && ehPagueAqui(channel)) setTimeout(() => alertaPagueAqui(ChannelStore.getChannel(channel.id) ?? channel), 500);
         }),
         MESSAGE_UPDATE: seguro("MESSAGE_UPDATE", ({ message }: any) => {
             if (!message?.channel_id || (!message.embeds?.length && !message.components?.length)) return;
