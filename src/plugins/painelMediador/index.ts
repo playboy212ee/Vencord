@@ -135,12 +135,12 @@ const settings = definePluginSettings({
     },
     palavrasReembolso: {
         type: OptionType.STRING,
-        description: "Começo de palavras que marcam REEMBOLSO",
+        description: "Começo de palavras que marcam REEMBOLSO (some quando você responde)",
         default: REEMBOLSO_PALAVRAS
     },
     palavrasRecriar: {
         type: OptionType.STRING,
-        description: "Palavras que marcam RECRIAR (some quando o bot cria a sala)",
+        description: "Palavras que marcam RECRIAR (some quando o bot cria a sala ou você responde)",
         default: "recriar,recria,recrie,recriou,cria de novo,cria outra,cria a sala,cria sala,criar de novo,criar outra,refaz,refazer,refaça,nova sala,outra sala"
     },
     palavrasRv: {
@@ -798,9 +798,11 @@ function processarFila(m: any) {
         return;
     }
 
-    // você falou no canal: dúvida respondida
+    // você falou no canal: dúvida, RECRIAR e REEMBOLSO atendidos
     if (autor.id === eu) {
         delete f.duvida;
+        delete f.recriar;
+        delete f.reembolso;
         f.resp = agora; // respondeu: zera o "!"
         salvarFilas(); agendarMarcacao();
         return;
