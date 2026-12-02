@@ -462,10 +462,15 @@ function textoDaMensagem(m: any, soEmbed = settings.store.somenteEmbed): string 
 }
 
 function temImagem(m: any): boolean {
-    const anexos = m.attachments ?? [];
-    if (anexos.some((a: any) => (a.content_type ?? a.contentType ?? "").startsWith("image")
-        || /\.(png|jpe?g|webp|gif|heic)(\?|$)/i.test(a.filename ?? a.url ?? ""))) return true;
-    return (m.embeds ?? []).some((e: any) => e.type === "image");
+    const umaMsg = (x: any) => {
+        if (!x) return false;
+        const anexos = x.attachments ?? [];
+        if (anexos.some((a: any) => (a.content_type ?? a.contentType ?? "").startsWith("image")
+            || /\.(png|jpe?g|webp|gif|heic)(\?|$)/i.test(a.filename ?? a.url ?? ""))) return true;
+        return (x.embeds ?? []).some((e: any) => e.type === "image");
+    };
+    // mensagem encaminhada: o print fica dentro do "snapshot"
+    return umaMsg(m) || (m.message_snapshots ?? m.messageSnapshots ?? []).some((sn: any) => umaMsg(sn?.message ?? sn));
 }
 
 // chave pix: e-mail, CPF, CNPJ, celular ou chave aleatória
