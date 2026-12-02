@@ -1090,7 +1090,21 @@ const desenharPainel = seguro("desenharPainel", () => {
         const x = el("span", "pm-x", "✕");
         x.title = "Tirar da fila";
         x.onclick = () => concluir(a.channelId);
-        cima.append(valor, el("span", "pm-hora", hora(a.pedidaEm)), x);
+        cima.append(valor);
+        // código do meet (abc-defg-hij); clique copia
+        const cod = a.link?.match(/meet\.google\.com\/([a-z]{3,4}-[a-z]{4}-[a-z]{3,4})/i)?.[1];
+        if (cod) {
+            const c = el("span", "pm-meet", cod);
+            c.title = "Copiar código do meet";
+            c.onclick = () => {
+                navigator.clipboard.writeText(cod).then(() => {
+                    c.textContent = "copiado!";
+                    setTimeout(() => { c.textContent = cod; }, 1200);
+                }, e => log("erro ao copiar código do meet", e));
+            };
+            cima.append(c);
+        }
+        cima.append(el("span", "pm-hora", hora(a.pedidaEm)), x);
 
         const bts = el("div", "pm-bts");
         const entrar = el("button", a.entrouEm ? "pm-entrar pm-entrou" : "pm-entrar",
@@ -1212,6 +1226,8 @@ const CSS = `
 .pm-valor { font-weight: 800; font-size: 14px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .pm-valor:hover { text-decoration: underline; }
 .pm-canal { font-size: 10px; color: #949ba4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.pm-meet { font-size: 10px; font-family: monospace; color: #b5bac1; background: #2b2d31; border-radius: 4px; padding: 1px 5px; cursor: pointer; white-space: nowrap; flex-shrink: 0; }
+.pm-meet:hover { color: #fff; background: #3f4147; }
 .pm-hora { font-size: 10px; flex-shrink: 0; color: #80848e; margin-left: auto; }
 .pm-x { font-size: 10px; color: #6d6f78; cursor: pointer; padding: 0 2px; }
 .pm-x:hover { color: #f23f43; }
