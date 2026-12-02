@@ -339,6 +339,7 @@ interface Fila {
     bug?: number;                                    // "bugou", "sala bugada"...
     cancelar?: number;                               // pedido de cancelar
     golpeEm?: number;
+    bot?: boolean;                                   // o bot da fila mandou coisa de fila aqui (fila de verdade)
 }
 
 /** fim do prazo de pagar: RV de quem perdeu libera na hora */
@@ -610,16 +611,25 @@ function canalNaoFila(canal: any): boolean {
     return lista(settings.store.canaisNaoFila).some(p => nome.includes(p));
 }
 
+// nome de fila: "2-00-822", "pagar-2 00-945" (valor + número da partida no fim)
+const FILA_NOME_RE = /\d+\D{1,3}\d{2}\D{1,3}\d+\D*$/;
+
+/** o nome do canal tem cara de fila? ("sua-partida-aqui" e "2-win-7-no-px20-00h" não) */
+function nomeDeFila(nome: string): boolean {
+    nome = nome.toLowerCase();
+    if (lista(settings.store.ticketPalavras).some(p => nome.includes(p))) return false;
+    const temNumero = /\d{2,}\D*$/.test(nome); // termina com o número da partida
+    return FILA_NOME_RE.test(nome)
+        || (temNumero && ["pagar", "partida", ...lista(settings.store.filaPalavras)].some(p => nome.includes(p)))
+        || /^\W*fila\b.*\d+\W*$/u.test(nome); // "fila • (Full Ump Xm8)-266" (não pega fila-de-controle)
+}
+
 function ehFila(canal: any): boolean {
     const nome: string = (canal?.name ?? "").toLowerCase();
     if (!nome) return false;
     if (canalNaoFila(canal)) return false;
-    if (filas[canal.id]) return true; // o bot já mostrou que é fila
-    if (lista(settings.store.ticketPalavras).some(p => nome.includes(p))) return false;
-    return VALOR_RE.test(nome)
-        || ["pagar", "partida"].some(p => nome.includes(p))
-        || /^\W*fila\b.*\d+\W*$/u.test(nome) // "fila • (Full Ump Xm8)-266" (não pega fila-de-controle)
-        || lista(settings.store.filaPalavras).some(p => nome.includes(p));
+    if (filas[canal.id]?.bot) return true; // o bot já mostrou que é fila
+    return nomeDeFila(nome);
 }
 
 const ordenadas = () => [...analises].sort((a, b) => a.pedidaEm - b.pedidaEm);
@@ -800,6 +810,7 @@ function processarFila(m: any) {
     // mensagens do bot: PIX 1/2
     if (autor.bot) {
         const t = (textoDasEmbeds(m) + "\n" + textoDosComponentes(m.components).join("\n")).toLowerCase();
+        if (!f.bot && BOT_FILA_RE.test(t)) { f.bot = true; mudou = true; }
         const setarPix = (novo: string | undefined) => {
             if (f.pix === novo) return;
             f.pix = novo;
@@ -1157,8 +1168,9 @@ const verificarCanais = seguro("verificarCanais", () => {
     const ids = new Set([...analises.map(a => a.channelId), ...tickets.map(t => t.channelId), ...Object.keys(filas)]);
     for (const id of ids) {
         if (canalFechado(id)) { fecharCanal(id, "verificação"); continue; }
-        // marcado como fila por engano numa versão antiga (ex: #comandos, #bate-papo)
-        if (filas[id] && canalNaoFila(ChannelStore.getChannel(id))) {
+        // marcado como fila por engano (ex: #comandos, #bate-papo, #sua-partida-aqui)
+        const c: any = ChannelStore.getChannel(id);
+        if (filas[id] && (canalNaoFila(c) || (!filas[id].bot && c?.name && !nomeDeFila(c.name)))) {
             log(`#${(ChannelStore.getChannel(id) as any)?.name} não é fila: etiquetas removidas`);
             delete filas[id]; salvarFilas(); agendarMarcacao();
             continue;
@@ -1227,9 +1239,10 @@ function calcularAvisos(): Aviso[] {
             const fim = fimDoPrazo(f);
             if (fim <= agora) add({ ...base, tipo: "pagar", titulo: tituloValor, desde: fim, texto: `${minDesde(fim)} min sem pagar` });
         }
-        if (s.avisoBug && f.bug && f.bug > (f.resp ?? 0) && agora - f.bug < 3 * 3_600_000)
+        const deVerdade = f.bot || !!f.timer || !!f.pix || f.pixOk;
+        if (s.avisoBug && deVerdade && f.bug && f.bug > (f.resp ?? 0) && agora - f.bug < 3 * 3_600_000)
             add({ ...base, tipo: "bug", desde: f.bug, texto: `Disseram que bugou · há ${minDesde(f.bug)} min` });
-        if (s.avisoCancelar && f.cancelar && f.cancelar > (f.resp ?? 0) && agora - f.cancelar < 3 * 3_600_000)
+        if (s.avisoCancelar && deVerdade && f.cancelar && f.cancelar > (f.resp ?? 0) && agora - f.cancelar < 3 * 3_600_000)
             add({ ...base, tipo: "cancelar", desde: f.cancelar, texto: `Pediram para cancelar · há ${minDesde(f.cancelar)} min` });
         if (s.avisoGolpe && f.golpe?.length && !f.golpeOculto) {
             const nomes = f.golpe.map(g => golpistas[g]?.nome ?? g).join(", ");
@@ -1237,7 +1250,8 @@ function calcularAvisos(): Aviso[] {
         }
         // fila que teve movimento nas últimas 3h, ficou parada e não foi paga
         const parada = f.ultima ? agora - f.ultima : 0;
-        if (s.avisoInativa && f.ultima && !f.pago && parada > (s.tempoInativa || 10) * 60_000 && parada < 3 * 3_600_000)
+        // e só fila de verdade (o bot da fila mandou coisa nela), não canal com nome parecido
+        if (s.avisoInativa && f.bot && f.ultima && !f.pago && parada > (s.tempoInativa || 10) * 60_000 && parada < 3 * 3_600_000)
             add({ ...base, tipo: "inativa", desde: f.ultima, texto: `Sem mensagem há ${minDesde(f.ultima)} min` });
     }
 
