@@ -79,6 +79,8 @@ function idsDaMensagem(m: any): string[] {
 const DUVIDA_FRASES = "dúvida,duvida,não entendi,nao entendi,n entendi,ajuda,help,me explica,como funciona,como faz,como faço,como faco,o que faço,oq faço,oq faco,"
     + "cadê o med,cade o med,cadê o adm,cade o adm,cadê o mediador,cade o mediador,cadê adm,cade adm,chama o adm,chama o med,chama adm,"
     + "adm vem,vem adm,adm aqui,adm ajuda,mediador vem,vem mediador,mediador aqui,alguém sabe,alguem sabe,sabe se";
+// reembolso com os erros de digitação comuns (rembolsa, renbolso, reenbolso...)
+const REEMBOLSO_PALAVRAS = "reembols,rembols,reenbols,renbols,reebols,reembous,rembous,estorn,devolve,devolver";
 // listas padrão antigas: se a pessoa nunca mexeu, troca pela nova ao iniciar
 const DUVIDA_FRASES_ANTIGAS = [
     "dúvida,duvida,não entendi,nao entendi,n entendi,ajuda,help,me explica,como funciona,como faz,como faço,como faco,o que faço,oq faço,oq faco,mediador,adm,cadê o med,cade o med,cadê o adm,cade o adm,cadê o mediador,cade o mediador,chama o adm,chama o med,alguém sabe,alguem sabe,sabe se",
@@ -134,7 +136,12 @@ const settings = definePluginSettings({
     palavrasReembolso: {
         type: OptionType.STRING,
         description: "Começo de palavras que marcam REEMBOLSO",
-        default: "reembols,estorn,devolve"
+        default: REEMBOLSO_PALAVRAS
+    },
+    palavrasRecriar: {
+        type: OptionType.STRING,
+        description: "Palavras que marcam RECRIAR (some quando o bot cria a sala)",
+        default: "recriar,recria,recrie,recriou,cria de novo,cria outra,cria a sala,cria sala,criar de novo,criar outra,refaz,refazer,refaça,nova sala,outra sala"
     },
     palavrasRv: {
         type: OptionType.STRING,
@@ -212,6 +219,8 @@ interface Fila {
     duvidaTxt?: string;                              // mensagem que virou dúvida (aparece no mouse)
     reembolso?: number;
     rv?: number;
+    recriar?: number;
+    pixOk?: boolean;                                 // os 2 pagaram ou sala criada: não volta pra 0/2
     pix?: string;                                    // "1/2"
     pixDesde?: number;
     resp?: number;                                   // última vez que você falou no canal
@@ -576,6 +585,7 @@ function ehFila(canal: any): boolean {
     if (lista(settings.store.ticketPalavras).some(p => nome.includes(p))) return false;
     return VALOR_RE.test(nome)
         || ["pagar", "partida"].some(p => nome.includes(p))
+        || /^\W*fila\b.*\d+\W*$/u.test(nome) // "fila • (Full Ump Xm8)-266" (não pega fila-de-controle)
         || lista(settings.store.filaPalavras).some(p => nome.includes(p));
 }
 
@@ -761,9 +771,18 @@ function processarFila(m: any) {
                 log(`#${canal?.name}: os 2 pagaram, REEMBOLSO removido`);
                 mudou = true;
             }
-        } else if (/valor da fila|precisam pagar|precisa pagar|aguardando pagamento/.test(t) && !f.pix) {
-            // bot pediu o pagamento e ninguém pagou ainda
+        } else if (!f.pix && !f.pixOk && !/confirma[çc][ãa]o do mediador|n[ãa]o encontrad|recebeu esse pagamento/.test(t)
+            && /precisam pagar|precisa pagar|aguardando pagamento|valor da fila[\s\S]*chave pix|chave pix[\s\S]*valor da fila/.test(t)) {
+            // bot pediu o pagamento no começo da fila e ninguém pagou ainda
             setarPix("0/2");
+        }
+        if (t.includes("pagamento confirmado") && !/falta confirmar|ainda n[ãa]o confirmou/.test(t)) f.pixOk = true;
+
+        // sala criada/iniciada: pagamento já resolvido e RECRIAR atendido
+        if (/a sala foi criada|sala criada|sala liberada|sala iniciada|iniciando a partida|partida iniciando/.test(t)) {
+            if (!f.pixOk) { f.pixOk = true; mudou = true; }
+            if (f.pix) setarPix(undefined);
+            if (f.recriar) { delete f.recriar; mudou = true; log(`#${canal?.name}: sala criada, RECRIAR removido`); }
         }
         if (mudou) { salvarFilas(); agendarMarcacao(); }
         return;
@@ -791,6 +810,9 @@ function processarFila(m: any) {
         }
         if (temPalavra(texto, settings.store.palavrasReembolso, "inicio")) { f.reembolso = agora; mudou = true; }
         if (temPalavra(texto, settings.store.palavrasRv)) { f.rv = agora; mudou = true; }
+        // "cria"/"criar" sozinho só conta como pedido no começo da frase ("cria aí"), não gíria ("é cria")
+        const pedeCriar = texto.split(/[.!?\n]+/).some(fr => /^(cria|criar)(\s|$)/.test(limparTexto(fr)));
+        if (pedeCriar || temPalavra(texto, settings.store.palavrasRecriar)) { f.recriar ??= agora; mudou = true; }
     }
 
     // histórico (print) + chave pix do mesmo jogador -> começa o prazo de pagar
@@ -841,6 +863,7 @@ function limparFlag(channelId: string, k: string) {
     if (k === "duvida") delete f.duvida;
     if (k === "reembolso") delete f.reembolso;
     if (k === "rv") delete f.rv;
+    if (k === "recriar") delete f.recriar;
     if (k === "pix") { delete f.pix; delete f.pixDesde; }
     if (k === "alerta") f.resp = Date.now();
     if (k === "golpe") f.golpeOculto = true;
@@ -866,7 +889,7 @@ function etiquetasDoCanal(id: string): Etiqueta[] {
         // "!" = alguma pendência (dúvida, reembolso, rv, pix, prazo estourado) há mais de X min sem você responder
         const prazo = (settings.store.tempoPagar || 3) * 60_000;
         const estouro = f.timer && !f.timer.parado ? f.timer.inicio + prazo : undefined;
-        const pend = [f.duvida, f.reembolso, f.rv, f.pixDesde, estouro]
+        const pend = [f.duvida, f.reembolso, f.rv, f.recriar, f.pixDesde, estouro]
             .filter((t): t is number => !!t && t > (f.resp ?? 0) && t <= Date.now());
         if (pend.length && Date.now() - Math.min(...pend) > (settings.store.tempoAlerta || 5) * 60_000)
             out.unshift({ k: "alerta", txt: "!", cls: "pm-tag-alerta" });
@@ -881,6 +904,7 @@ function etiquetasDoCanal(id: string): Etiqueta[] {
         if (f.reembolso) out.push({ k: "reembolso", txt: "REEMBOLSO", cls: "pm-tag-reembolso" });
         if (f.duvida) out.push({ k: "duvida", txt: "DÚVIDA", cls: "pm-tag-duvida", dica: f.duvidaTxt ? `Dúvida de ${f.duvidaTxt}` : undefined });
         if (f.rv) out.push({ k: "rv", txt: "RV", cls: "pm-tag-rv" });
+        if (f.recriar) out.push({ k: "recriar", txt: "RECRIAR", cls: "pm-tag-recriar" });
     }
     return out;
 }
@@ -1201,6 +1225,7 @@ const CSS = `
 .pm-tag-reembolso { background: #c03537; color: #fff; }
 .pm-tag-duvida { background: #5865f2; color: #fff; }
 .pm-tag-rv { background: #3ba55c; color: #fff; }
+.pm-tag-recriar { background: #e67e22; color: #fff; }
 .pm-tag-golpe { background: #000; color: #f23f43; border-color: #f23f43; }
 .pm-tag-alerta { background: #f23f43; color: #fff; padding: 0 5px; animation: pm-pisca 1s infinite; }
 @keyframes pm-pisca { 50% { opacity: .55; } }
@@ -1306,6 +1331,7 @@ export default definePlugin({
     async start() {
         // atualiza a lista de dúvida de quem nunca mexeu nela
         if (DUVIDA_FRASES_ANTIGAS.includes(settings.store.duvidaFrases)) settings.store.duvidaFrases = DUVIDA_FRASES;
+        if (settings.store.palavrasReembolso === "reembols,estorn,devolve") settings.store.palavrasReembolso = REEMBOLSO_PALAVRAS;
         try {
             analises = (await DataStore.get<Analise[]>(STORE_KEY)) ?? [];
             tickets = (await DataStore.get<Ticket[]>(TICKET_KEY)) ?? [];
