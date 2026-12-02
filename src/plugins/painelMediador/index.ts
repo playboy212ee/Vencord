@@ -157,6 +157,11 @@ const settings = definePluginSettings({
         description: "Palavras que marcam RECRIAR (some quando o bot cria a sala ou você responde)",
         default: "recriar,recria,recrie,recriou,cria de novo,cria outra,cria a sala,cria sala,criar de novo,criar outra,refaz,refazer,refaça,nova sala,outra sala"
     },
+    palavrasRound: {
+        type: OptionType.STRING,
+        description: "Palavras que marcam ROUND (some quando você responde)",
+        default: "round,rounds,rounde,roundi,raund,raunds,raunde,raundi,roud,rould,rraund,rond,ronde"
+    },
     palavrasRv: {
         type: OptionType.STRING,
         description: "Palavras que marcam RV",
@@ -245,6 +250,7 @@ const settings = definePluginSettings({
     tagReembolso: { type: OptionType.BOOLEAN, description: "Etiqueta REEMBOLSO", default: true },
     tagRv: { type: OptionType.BOOLEAN, description: "Etiqueta RV", default: true },
     tagRecriar: { type: OptionType.BOOLEAN, description: "Etiqueta RECRIAR", default: true },
+    tagRound: { type: OptionType.BOOLEAN, description: "Etiqueta ROUND", default: true },
     tagGolpe: { type: OptionType.BOOLEAN, description: "Etiqueta ⚠ GOLPE?", default: true },
     corPagar: { type: OptionType.STRING, description: "Cor da etiqueta PAGAR (ex: #23a55a)", default: "#23a55a", onChange: () => aplicarCores() },
     corTimer: { type: OptionType.STRING, description: "Cor da etiqueta PAGAR EM", default: "#f0b232", onChange: () => aplicarCores() },
@@ -254,6 +260,7 @@ const settings = definePluginSettings({
     corReembolso: { type: OptionType.STRING, description: "Cor da etiqueta REEMBOLSO", default: "#c03537", onChange: () => aplicarCores() },
     corRv: { type: OptionType.STRING, description: "Cor da etiqueta RV", default: "#3ba55c", onChange: () => aplicarCores() },
     corRecriar: { type: OptionType.STRING, description: "Cor da etiqueta RECRIAR", default: "#e67e22", onChange: () => aplicarCores() },
+    corRound: { type: OptionType.STRING, description: "Cor da etiqueta ROUND", default: "#9b59b6", onChange: () => aplicarCores() },
     corAlerta: { type: OptionType.STRING, description: "Cor do '!' e dos avisos", default: "#f23f43", onChange: () => aplicarCores() },
 
     tickets: {
@@ -303,6 +310,7 @@ interface Fila {
     reembolso?: number;
     rv?: number;
     recriar?: number;
+    round?: number;                                  // falaram de round (raund, rounde...)
     pixOk?: boolean;                                 // os 2 pagaram ou sala criada: não volta pra 0/2
     pix?: string;                                    // "1/2"
     pixDesde?: number;
@@ -1009,6 +1017,7 @@ function processarFila(m: any) {
         delete f.duvida;
         delete f.recriar;
         delete f.reembolso;
+        delete f.round;
         f.resp = agora; // respondeu: zera o "!"
         salvarFilas(); agendarMarcacao();
         return;
@@ -1044,6 +1053,7 @@ function processarFila(m: any) {
                 }
             }
         }
+        if (temPalavra(texto, settings.store.palavrasRound)) { f.round = agora; mudou = true; }
         if (temPalavra(texto, settings.store.palavrasBug)) { f.bug = agora; mudou = true; }
         if (temPalavra(texto, settings.store.palavrasCancelar)) { f.cancelar = agora; mudou = true; }
         // "cria"/"criar" sozinho só conta como pedido no começo da frase ("cria aí"), não gíria ("é cria")
@@ -1104,6 +1114,7 @@ function limparFlag(channelId: string, k: string) {
     if (k === "reembolso") delete f.reembolso;
     if (k === "rv") delete f.rv;
     if (k === "recriar") delete f.recriar;
+    if (k === "round") delete f.round;
     if (k === "pix") { delete f.pix; delete f.pixDesde; }
     if (k === "alerta") f.resp = Date.now();
     if (k === "golpe") f.golpeOculto = true;
@@ -1172,7 +1183,7 @@ function etiquetasDoCanal(id: string): Etiqueta[] {
         // "!" = alguma pendência (dúvida, reembolso, rv, pix, pagar) há mais de X min sem você responder
         const s = settings.store;
         const estouro = f.timer && !f.timer.parado && !f.pago ? fimDoPrazo(f) : undefined;
-        const pend = [f.duvida, f.reembolso, f.rv, f.recriar, f.pixDesde, estouro]
+        const pend = [f.duvida, f.reembolso, f.rv, f.recriar, f.round, f.pixDesde, estouro]
             .filter((t): t is number => !!t && t > (f.resp ?? 0) && t <= Date.now());
         if (pend.length && Date.now() - Math.min(...pend) > (settings.store.tempoAlerta || 5) * 60_000)
             out.unshift({ k: "alerta", txt: "!", cls: "pm-tag-alerta" });
@@ -1194,6 +1205,7 @@ function etiquetasDoCanal(id: string): Etiqueta[] {
         if (f.duvida && s.tagDuvida) out.push({ k: "duvida", txt: "DÚVIDA", cls: "pm-tag-duvida", dica: f.duvidaTxt ? `Dúvida de ${f.duvidaTxt}` : undefined });
         if (f.rv && s.tagRv) out.push({ k: "rv", txt: "RV", cls: "pm-tag-rv" });
         if (f.recriar && s.tagRecriar) out.push({ k: "recriar", txt: "RECRIAR", cls: "pm-tag-recriar" });
+        if (f.round && s.tagRound) out.push({ k: "round", txt: "ROUND", cls: "pm-tag-round" });
     }
     return out;
 }
@@ -1625,6 +1637,7 @@ function aplicarCores() {
         fundo("pm-tag-reembolso", s.corReembolso, "#c03537"),
         fundo("pm-tag-rv", s.corRv, "#3ba55c"),
         fundo("pm-tag-recriar", s.corRecriar, "#e67e22"),
+        fundo("pm-tag-round", s.corRound, "#9b59b6"),
         fundo("pm-tag-alerta", s.corAlerta, "#f23f43"),
         `.pm-tag.pm-tag-timer { color: ${timer}; border-color: ${timer}; }`,
         `.pm-tag.pm-tag-golpe { color: ${alerta}; border-color: ${alerta}; }`
