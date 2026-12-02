@@ -15,11 +15,12 @@
  * Botão "Setar vitória (.v)" embaixo de prints na fila: responde a mensagem com ".v".
  */
 
+import { ChatBarButton, ChatBarButtonFactory } from "@api/ChatButtons";
 import { NavContextMenuPatchCallback } from "@api/ContextMenu";
 import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
-import { sendMessage } from "@utils/discord";
-import definePlugin, { OptionType } from "@utils/types";
+import { insertTextIntoChatInputBox, sendMessage } from "@utils/discord";
+import definePlugin, { IconComponent, OptionType } from "@utils/types";
 // biblioteca de QR code (qrcode-generator, MIT, copiada para esta pasta)
 // @ts-ignore
 import qrcode from "./qrcode.js";
@@ -30,6 +31,15 @@ const STORE_KEY = "PainelMediador_analises";
 const TICKET_KEY = "PainelMediador_tickets";
 const FILA_KEY = "PainelMediador_filas";
 const GOLPE_KEY = "PainelMediador_golpistas";
+const RAPIDAS_KEY = "PainelMediador_respostas";
+const RAPIDAS_PADRAO = [
+    "Mande histórico e chave pix!",
+    "Aguarde, já vou analisar.",
+    "Mostra o replay.",
+    "Libere se achar suave, por favor!",
+    ".ss emu",
+    ".ss mob"
+];
 
 // jogadores marcados como golpe (só no seu PC)
 let golpistas: Record<string, { nome: string; quando: number; }> = {};
@@ -162,6 +172,11 @@ const settings = definePluginSettings({
         type: OptionType.STRING,
         description: "Comando que o botão 'Setar vitória' responde",
         default: ".v"
+    },
+    respostasRapidas: {
+        type: OptionType.BOOLEAN,
+        description: "Botão de respostas rápidas na barra de mensagem (você escreve as frases na própria janela)",
+        default: true
     },
     botaoQr: {
         type: OptionType.BOOLEAN,
@@ -1185,6 +1200,107 @@ function atualizar() {
 }
 
 /* ================= botão "Setar vitória" ================= */
+/* ================= respostas rápidas (botão na barra de mensagem) ================= */
+let respostas: string[] = [...RAPIDAS_PADRAO];
+let popupRapidas: HTMLDivElement | null = null;
+
+function salvarRespostas() {
+    DataStore.set(RAPIDAS_KEY, respostas).catch(e => log("erro ao salvar respostas rápidas", e));
+}
+
+function fecharRapidas() {
+    popupRapidas?.remove();
+    popupRapidas = null;
+    document.removeEventListener("mousedown", foraRapidas, true);
+}
+function foraRapidas(ev: MouseEvent) {
+    if (popupRapidas && !popupRapidas.contains(ev.target as Node)) fecharRapidas();
+}
+
+function abrirRapidas(channelId: string, ancora: DOMRect) {
+    if (popupRapidas) { fecharRapidas(); return; }
+    const caixa = el("div", "pm-rap") as HTMLDivElement;
+    caixa.tabIndex = -1;
+    caixa.onkeydown = ev => { if (ev.key === "Escape") fecharRapidas(); };
+    // em cima do botão, alinhada pela direita
+    caixa.style.right = `${Math.max(8, window.innerWidth - ancora.right)}px`;
+    caixa.style.bottom = `${window.innerHeight - ancora.top + 8}px`;
+
+    const topo = el("div", "pm-rap-topo");
+    const fechar = el("button", "pm-rap-fechar", "✕");
+    fechar.onclick = fecharRapidas;
+    topo.append(el("span", undefined, "Respostas rápidas"), fechar);
+
+    const lista = el("div", "pm-rap-lista");
+    const desenhar = () => {
+        lista.replaceChildren();
+        if (!respostas.length) lista.append(el("div", "pm-rap-vazio", "Nenhuma resposta. Escreva uma embaixo."));
+        respostas.forEach((frase, i) => {
+            const linha = el("div", "pm-rap-linha");
+            const bt = el("button", "pm-rap-frase", frase);
+            bt.title = "Clique: enviar · Botão direito: colocar na caixa para editar antes";
+            bt.onclick = async () => {
+                try {
+                    await sendMessage(channelId, { content: frase });
+                    fecharRapidas();
+                } catch (e) {
+                    bt.textContent = "Erro ao enviar (log)";
+                    log("erro ao enviar resposta rápida", e);
+                }
+            };
+            bt.oncontextmenu = ev => {
+                ev.preventDefault();
+                insertTextIntoChatInputBox(frase);
+                fecharRapidas();
+            };
+            const apagar = el("button", "pm-rap-apagar", "✕");
+            apagar.title = "Apagar esta resposta";
+            apagar.onclick = () => { respostas.splice(i, 1); salvarRespostas(); desenhar(); };
+            linha.append(bt, apagar);
+            lista.append(linha);
+        });
+    };
+    desenhar();
+
+    const nova = el("div", "pm-rap-nova");
+    const input = el("input", "pm-rap-input") as HTMLInputElement;
+    input.placeholder = "Nova resposta… (Enter para salvar)";
+    input.maxLength = 2000;
+    const add = el("button", "pm-rap-add", "+");
+    const adicionarFrase = () => {
+        const t = input.value.trim();
+        if (!t) return;
+        respostas.push(t);
+        salvarRespostas();
+        input.value = "";
+        desenhar();
+        lista.scrollTop = lista.scrollHeight;
+    };
+    add.onclick = adicionarFrase;
+    input.onkeydown = ev => { if (ev.key === "Enter") adicionarFrase(); };
+    nova.append(input, add);
+
+    caixa.append(topo, lista, nova);
+    document.body.append(caixa);
+    popupRapidas = caixa;
+    setTimeout(() => document.addEventListener("mousedown", foraRapidas, true));
+}
+
+const IconeRapidas: IconComponent = ({ height = 20, width = 20, className }) =>
+    React.createElement("svg", { width, height, className, viewBox: "0 0 24 24" },
+        React.createElement("path", {
+            fill: "currentColor",
+            d: "M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2Zm8.5 2L8 12.5h3.2L10.5 16 15 9.5h-3.2l.7-3.5Z"
+        }));
+
+const BotaoRapidas: ChatBarButtonFactory = ({ channel, isMainChat }) => {
+    if (!isMainChat || !settings.store.respostasRapidas) return null;
+    return React.createElement(ChatBarButton as any, {
+        tooltip: "Respostas rápidas",
+        onClick: (ev: any) => abrirRapidas(channel.id, (ev.currentTarget as HTMLElement).getBoundingClientRect())
+    }, React.createElement(IconeRapidas));
+};
+
 function BotaoVitoria({ message }: { message: any; }) {
     const [estado, setEstado] = React.useState<"" | "enviando" | "ok" | "erro">("");
     const canal: any = ChannelStore.getChannel(message.channel_id);
@@ -1271,6 +1387,27 @@ const CSS = `
 .pm-vitoria:disabled { opacity: .6; cursor: default; }
 .pm-qrbt { color: #00a8fc; border-color: #00a8fc; }
 .pm-qrbt:hover { background: #00a8fc22 !important; }
+/* ---- respostas rápidas ---- */
+.pm-rap { position: fixed; z-index: 10000; width: 290px; max-height: 60vh; display: flex; flex-direction: column;
+  background: #111214; color: #f2f3f5; border: 1px solid #2b2d31; border-radius: 12px; padding: 10px;
+  box-shadow: 0 12px 40px rgb(0 0 0 / .55); outline: none; animation: pm-sobe .15s ease-out; font-family: var(--font-primary, sans-serif); }
+.pm-rap-topo { display: flex; justify-content: space-between; align-items: center; font-weight: 800; font-size: 13px; margin-bottom: 8px; }
+.pm-rap-fechar { background: none; border: 0; color: #949ba4; cursor: pointer; font-size: 12px; }
+.pm-rap-fechar:hover { color: #fff; }
+.pm-rap-lista { overflow-y: auto; display: flex; flex-direction: column; gap: 5px; min-height: 0; }
+.pm-rap-linha { display: flex; align-items: stretch; gap: 4px; }
+.pm-rap-frase { flex: 1; min-width: 0; text-align: left; background: #1e1f22; color: #dbdee1; border: 1px solid #3f4147; border-radius: 8px;
+  padding: 7px 9px; font-size: 12px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pm-rap-frase:hover { border-color: #5865f2; color: #fff; background: #23252a; }
+.pm-rap-apagar { background: none; border: 0; color: #6d6f78; cursor: pointer; font-size: 10px; padding: 0 4px; opacity: 0; }
+.pm-rap-linha:hover .pm-rap-apagar { opacity: 1; }
+.pm-rap-apagar:hover { color: #f23f43; }
+.pm-rap-vazio { font-size: 12px; color: #80848e; padding: 4px 2px; }
+.pm-rap-nova { display: flex; gap: 5px; margin-top: 8px; }
+.pm-rap-input { flex: 1; min-width: 0; background: #1e1f22; color: #fff; border: 1px solid #3f4147; border-radius: 8px; padding: 6px 8px; font-size: 12px; outline: none; }
+.pm-rap-input:focus { border-color: #5865f2; }
+.pm-rap-add { background: #5865f2; color: #fff; border: 0; border-radius: 8px; width: 30px; font-size: 16px; font-weight: 700; cursor: pointer; }
+.pm-rap-add:hover { filter: brightness(1.15); }
 /* ---- janela do QR Pix ---- */
 .pm-qr-fundo { position: fixed; inset: 0; z-index: 10000; background: rgb(0 0 0 / .65); backdrop-filter: blur(3px);
   display: flex; align-items: center; justify-content: center; outline: none; animation: pm-fade .15s ease-out; }
@@ -1341,6 +1478,11 @@ export default definePlugin({
         "user-profile-actions": menuGolpe
     },
 
+    chatBarButton: {
+        icon: IconeRapidas,
+        render: BotaoRapidas
+    },
+
     renderMessageAccessory: props => {
         try {
             const m = props.message;
@@ -1380,6 +1522,7 @@ export default definePlugin({
             }), 3000);
             filas = (await DataStore.get<Record<string, Fila>>(FILA_KEY)) ?? {};
             golpistas = (await DataStore.get<typeof golpistas>(GOLPE_KEY)) ?? {};
+            respostas = (await DataStore.get<string[]>(RAPIDAS_KEY)) ?? [...RAPIDAS_PADRAO];
         } catch (e) { log("erro ao carregar", e); }
 
         estilo = el("style");
@@ -1403,6 +1546,7 @@ export default definePlugin({
     },
 
     stop() {
+        fecharRapidas();
         if (verificador) clearInterval(verificador);
         if (relogio) clearInterval(relogio);
         verificador = relogio = null;
