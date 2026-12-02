@@ -791,7 +791,8 @@ function processarFila(m: any) {
         if (/a sala foi criada|sala criada|sala liberada|sala iniciada|iniciando a partida|partida iniciando/.test(t)) {
             if (!f.pixOk) { f.pixOk = true; mudou = true; }
             if (f.pix) setarPix(undefined);
-            if (f.recriar) { delete f.recriar; mudou = true; log(`#${canal?.name}: sala criada, RECRIAR removido`); }
+            // só sala criada DEPOIS do pedido; o bot edita o card antigo ("3/8 jogadores") e isso não conta
+            if (f.recriar && agora > f.recriar) { delete f.recriar; mudou = true; log(`#${canal?.name}: sala criada, RECRIAR removido`); }
         }
         if (mudou) { salvarFilas(); agendarMarcacao(); }
         return;
