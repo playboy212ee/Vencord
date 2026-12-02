@@ -33,7 +33,8 @@ const RAPIDAS_KEY = "PainelMediador_respostas";
 const HIST_KEY = "PainelMediador_historico";
 const LIDOS_KEY = "PainelMediador_avisosLidos";
 const POS_KEY = "PainelMediador_posicao";
-const RAPIDAS_PADRAO: string[] = [];
+const RAPIDAS_PADRAO: { nome?: string; texto: string; }[] = [];
+const RAPIDAS_FIXO_KEY = "PainelMediador_respostasFixas";
 // lista que vinha pronta numa versão anterior: quem nunca mexeu fica com a lista vazia
 const RAPIDAS_ANTIGAS = [
     "Mande histórico e chave pix!",
@@ -126,6 +127,11 @@ const settings = definePluginSettings({
         default: ""
     },
 
+    canaisNaoFila: {
+        type: OptionType.STRING,
+        description: "Canais com isso no nome NUNCA são fila (chat, comandos...)",
+        default: "comando,bate-papo,batepapo,chat,geral,aviso,regra,multa,ban,renova,foto,divulga,anuncio,anúncio,sorteio,evento,reuni,log,mediador,staff,parceri"
+    },
     filaPalavras: {
         type: OptionType.STRING,
         description: "Nomes de canal que contam como fila, além dos que têm valor (ex: 2-00-811)",
@@ -184,6 +190,11 @@ const settings = definePluginSettings({
     respostasRapidas: {
         type: OptionType.BOOLEAN,
         description: "Botão de respostas rápidas na barra de mensagem (você escreve as frases na própria janela)",
+        default: true
+    },
+    atalhosRespostas: {
+        type: OptionType.BOOLEAN,
+        description: "Atalhos Alt+1 ... Alt+9 enviam a resposta rápida daquela posição",
         default: true
     },
     botaoQr: {
@@ -593,9 +604,16 @@ function valorDoCanal(nome: string): string {
 // textos que o bot manda em canal de fila (se aparecer, o canal é fila mesmo sem valor no nome)
 const BOT_FILA_RE = /pagamento confirmado|valor da fila|chave pix|call (j[aá] )?criada|a sala foi criada|sala liberada|fila fechada|partida iniciando|vencedor definido|jogadores confirmados/;
 
+/** canal de conversa/comando: nunca é fila, mesmo se um bot mandar coisa de fila ali */
+function canalNaoFila(canal: any): boolean {
+    const nome: string = (canal?.name ?? "").toLowerCase();
+    return lista(settings.store.canaisNaoFila).some(p => nome.includes(p));
+}
+
 function ehFila(canal: any): boolean {
     const nome: string = (canal?.name ?? "").toLowerCase();
     if (!nome) return false;
+    if (canalNaoFila(canal)) return false;
     if (filas[canal.id]) return true; // o bot já mostrou que é fila
     if (lista(settings.store.ticketPalavras).some(p => nome.includes(p))) return false;
     return VALOR_RE.test(nome)
@@ -749,7 +767,8 @@ function processarFila(m: any) {
     if (!ehFila(canal)) {
         // canal com nome diferente, mas o bot está mandando coisa de fila -> passa a contar
         const t = (textoDasEmbeds(m) + "\n" + textoDosComponentes(m.components).join("\n")).toLowerCase();
-        if (!m.author?.bot || !canal || !BOT_FILA_RE.test(t)) return;
+        // só canal com número no nome (partida); canal de chat/comandos não vira fila
+        if (!m.author?.bot || !canal || !/\d/.test(canal.name ?? "") || !BOT_FILA_RE.test(t)) return;
         log(`#${canal.name} reconhecido como fila pelo bot`);
     }
     const eu = UserStore.getCurrentUser()?.id;
@@ -1138,6 +1157,12 @@ const verificarCanais = seguro("verificarCanais", () => {
     const ids = new Set([...analises.map(a => a.channelId), ...tickets.map(t => t.channelId), ...Object.keys(filas)]);
     for (const id of ids) {
         if (canalFechado(id)) { fecharCanal(id, "verificação"); continue; }
+        // marcado como fila por engano numa versão antiga (ex: #comandos, #bate-papo)
+        if (filas[id] && canalNaoFila(ChannelStore.getChannel(id))) {
+            log(`#${(ChannelStore.getChannel(id) as any)?.name} não é fila: etiquetas removidas`);
+            delete filas[id]; salvarFilas(); agendarMarcacao();
+            continue;
+        }
         // renomeado enquanto o Discord estava fechado ou sem aviso
         const nome = (ChannelStore.getChannel(id) as any)?.name;
         if (nome) canalRenomeado(id, nome);
@@ -1633,6 +1658,7 @@ const desenharPainel = seguro("desenharPainel", () => {
     sigAvisos = assinaturaAvisos(avisos);
     raiz.replaceChildren(...caixasAvisos(avisos), caixa);
     if (settings.store.tickets && tickets.length) raiz.append(caixaTickets());
+    if (settings.store.respostasRapidas && respostasFixas) raiz.append(caixaRespostas());
 });
 
 /* ================= etiquetas na lista de canais ================= */
@@ -1694,90 +1720,223 @@ function atualizar() {
 }
 
 /* ================= botão "Setar vitória" ================= */
-/* ================= respostas rápidas (botão na barra de mensagem) ================= */
-let respostas: string[] = [...RAPIDAS_PADRAO];
+/* ================= respostas rápidas (barra de mensagem + janela flutuante) ================= */
+interface Resposta { nome?: string; texto: string; }
+let respostas: Resposta[] = [];
+let respostasFixas = false;              // janela flutuante no painel
 let popupRapidas: HTMLDivElement | null = null;
+let fecharEdicao: (() => void) | null = null;
+
+/** texto da resposta legível: <a:dinheiro:123> -> :dinheiro: */
+const textoLegivel = (t: string) => t
+    .replace(/<a?:(\w+):\d+>/g, ":$1:")
+    .replace(/<@!?(\d+)>/g, (_, id) => "@" + ((UserStore.getUser(id) as any)?.username ?? "alguém"))
+    .replace(/<@&\d+>/g, "@cargo").replace(/<#\d+>/g, "#canal")
+    .replace(/\s+/g, " ").trim();
+const rotuloResposta = (r: Resposta) => r.nome?.trim() || textoLegivel(r.texto);
 
 function salvarRespostas() {
     DataStore.set(RAPIDAS_KEY, respostas).catch(e => log("erro ao salvar respostas rápidas", e));
+    desenharPainel();
+}
+function salvarFixas() {
+    DataStore.set(RAPIDAS_FIXO_KEY, respostasFixas).catch(() => { });
+    desenharPainel();
+}
+
+async function enviarResposta(r: Resposta, channelId = SelectedChannelStore.getChannelId()): Promise<boolean> {
+    if (!channelId) return false;
+    try {
+        await sendMessage(channelId, { content: r.texto });
+        return true;
+    } catch (e) {
+        log("erro ao enviar resposta rápida", e);
+        return false;
+    }
+}
+
+/** Alt+1 ... Alt+9 manda a resposta daquela posição no canal aberto */
+function atalhoRespostas(ev: KeyboardEvent) {
+    if (!settings.store.respostasRapidas || !settings.store.atalhosRespostas) return;
+    if (!ev.altKey || ev.ctrlKey || ev.shiftKey || ev.metaKey || ev.repeat) return;
+    const n = /^Digit([1-9])$/.exec(ev.code)?.[1];
+    if (!n) return;
+    const r = respostas[+n - 1];
+    if (!r) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    enviarResposta(r);
 }
 
 function fecharRapidas() {
     popupRapidas?.remove();
     popupRapidas = null;
+    fecharEdicao = null;
     document.removeEventListener("mousedown", foraRapidas, true);
 }
 function foraRapidas(ev: MouseEvent) {
     if (popupRapidas && !popupRapidas.contains(ev.target as Node)) fecharRapidas();
 }
 
+/** formulário de nome + texto (nova resposta ou editar) */
+function formResposta(inicial: Resposta | null, salvar: (r: Resposta) => void, cancelar: () => void) {
+    const f = el("div", "pm-rap-form");
+    const nome = el("input", "pm-rap-input") as HTMLInputElement;
+    nome.placeholder = "Nome (opcional) — ex: Reembolso";
+    nome.maxLength = 40;
+    nome.value = inicial?.nome ?? "";
+    const texto = el("textarea", "pm-rap-input pm-rap-area") as HTMLTextAreaElement;
+    texto.placeholder = "Mensagem que vai ser enviada";
+    texto.maxLength = 2000;
+    texto.value = inicial?.texto ?? "";
+    const bts = el("div", "pm-rap-form-bts");
+    const ok = el("button", "pm-rap-salvar", inicial ? "Salvar" : "Adicionar");
+    const no = el("button", "pm-rap-cancelar", "Cancelar");
+    const confirmar = () => {
+        const t = texto.value.trim();
+        if (!t) { texto.focus(); return; }
+        salvar({ nome: nome.value.trim() || undefined, texto: t });
+    };
+    ok.onclick = confirmar;
+    no.onclick = cancelar;
+    // Enter salva (Shift+Enter quebra linha); Esc cancela
+    const teclas = (ev: KeyboardEvent) => {
+        ev.stopPropagation();
+        if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); confirmar(); }
+        if (ev.key === "Escape") { ev.preventDefault(); cancelar(); }
+    };
+    nome.onkeydown = teclas;
+    texto.onkeydown = teclas;
+    bts.append(no, ok);
+    f.append(nome, texto, bts);
+    setTimeout(() => (inicial ? texto : nome).focus());
+    return f;
+}
+
+/** janela de editar/usar as respostas (abre em cima do botão da barra ou do lado da janela flutuante) */
 function abrirRapidas(channelId: string, ancora: DOMRect) {
     if (popupRapidas) { fecharRapidas(); return; }
     const caixa = el("div", "pm-rap") as HTMLDivElement;
     caixa.tabIndex = -1;
     caixa.onkeydown = ev => { if (ev.key === "Escape") fecharRapidas(); };
-    // em cima do botão, alinhada pela direita
     caixa.style.right = `${Math.max(8, window.innerWidth - ancora.right)}px`;
-    caixa.style.bottom = `${window.innerHeight - ancora.top + 8}px`;
+    if (ancora.top > window.innerHeight / 2) caixa.style.bottom = `${window.innerHeight - ancora.top + 8}px`;
+    else caixa.style.top = `${ancora.bottom + 8}px`;
 
     const topo = el("div", "pm-rap-topo");
+    const fixar = el("button", "pm-rap-fixar", respostasFixas ? "📌 Fixada" : "📌 Fixar na tela");
+    fixar.title = "Deixar as respostas numa janela flutuante, igual às análises";
+    fixar.classList.toggle("pm-ativo", respostasFixas);
+    fixar.onclick = () => {
+        respostasFixas = !respostasFixas;
+        fixar.textContent = respostasFixas ? "📌 Fixada" : "📌 Fixar na tela";
+        fixar.classList.toggle("pm-ativo", respostasFixas);
+        salvarFixas();
+    };
     const fechar = el("button", "pm-rap-fechar", "✕");
     fechar.onclick = fecharRapidas;
-    topo.append(el("span", undefined, "Respostas rápidas"), fechar);
+    const dir = el("div", "pm-rap-dir");
+    dir.append(fixar, fechar);
+    topo.append(el("span", undefined, "Respostas rápidas"), dir);
 
     const lista = el("div", "pm-rap-lista");
     const desenhar = () => {
         lista.replaceChildren();
-        if (!respostas.length) lista.append(el("div", "pm-rap-vazio", "Nenhuma resposta. Escreva uma embaixo."));
-        respostas.forEach((frase, i) => {
+        if (!respostas.length) lista.append(el("div", "pm-rap-vazio", "Nenhuma resposta ainda. Clique em + Nova resposta."));
+        respostas.forEach((r, i) => {
             const linha = el("div", "pm-rap-linha");
-            const bt = el("button", "pm-rap-frase", frase);
-            bt.title = "Clique: enviar · Botão direito: colocar na caixa para editar antes";
+            const bt = el("button", "pm-rap-frase");
+            bt.append(el("span", "pm-rap-nome", rotuloResposta(r)));
+            if (r.nome) bt.append(el("span", "pm-rap-prev", textoLegivel(r.texto)));
+            if (i < 9 && settings.store.atalhosRespostas) bt.append(el("kbd", "pm-rap-kbd", `Alt+${i + 1}`));
+            bt.title = `${textoLegivel(r.texto)}\n\nClique: enviar · Botão direito: colocar na caixa para editar antes`;
             bt.onclick = async () => {
-                try {
-                    await sendMessage(channelId, { content: frase });
-                    fecharRapidas();
-                } catch (e) {
-                    bt.textContent = "Erro ao enviar (log)";
-                    log("erro ao enviar resposta rápida", e);
-                }
+                if (await enviarResposta(r, channelId)) fecharRapidas();
+                else bt.classList.add("pm-erro");
             };
-            bt.oncontextmenu = ev => {
-                ev.preventDefault();
-                insertTextIntoChatInputBox(frase);
-                fecharRapidas();
+            bt.oncontextmenu = ev => { ev.preventDefault(); insertTextIntoChatInputBox(r.texto); fecharRapidas(); };
+            const acoes = el("div", "pm-rap-acoes");
+            const subir = el("button", "pm-rap-mini", "↑");
+            subir.title = "Subir (muda o atalho)";
+            subir.disabled = i === 0;
+            subir.onclick = () => { [respostas[i - 1], respostas[i]] = [respostas[i], respostas[i - 1]]; salvarRespostas(); desenhar(); };
+            const editar = el("button", "pm-rap-mini", "✎");
+            editar.title = "Renomear / editar";
+            editar.onclick = () => {
+                fecharEdicao?.();
+                const form = formResposta(r, novo => { respostas[i] = novo; salvarRespostas(); desenhar(); }, () => desenhar());
+                linha.replaceWith(form);
+                fecharEdicao = () => desenhar();
             };
-            const apagar = el("button", "pm-rap-apagar", "✕");
+            const apagar = el("button", "pm-rap-mini pm-rap-apagar", "✕");
             apagar.title = "Apagar esta resposta";
             apagar.onclick = () => { respostas.splice(i, 1); salvarRespostas(); desenhar(); };
-            linha.append(bt, apagar);
+            acoes.append(subir, editar, apagar);
+            linha.append(bt, acoes);
             lista.append(linha);
         });
     };
     desenhar();
 
-    const nova = el("div", "pm-rap-nova");
-    const input = el("input", "pm-rap-input") as HTMLInputElement;
-    input.placeholder = "Nova resposta… (Enter para salvar)";
-    input.maxLength = 2000;
-    const add = el("button", "pm-rap-add", "+");
-    const adicionarFrase = () => {
-        const t = input.value.trim();
-        if (!t) return;
-        respostas.push(t);
-        salvarRespostas();
-        input.value = "";
-        desenhar();
-        lista.scrollTop = lista.scrollHeight;
+    const rodape = el("div", "pm-rap-nova");
+    const nova = el("button", "pm-rap-add-largo", "+ Nova resposta");
+    nova.onclick = () => {
+        fecharEdicao?.();
+        const form = formResposta(null, r => {
+            respostas.push(r); salvarRespostas(); desenhar(); rodape.replaceChildren(nova);
+            lista.scrollTop = lista.scrollHeight;
+        }, () => rodape.replaceChildren(nova));
+        rodape.replaceChildren(form);
+        fecharEdicao = () => rodape.replaceChildren(nova);
     };
-    add.onclick = adicionarFrase;
-    input.onkeydown = ev => { if (ev.key === "Enter") adicionarFrase(); };
-    nova.append(input, add);
+    rodape.append(nova);
+    const dica = el("div", "pm-rap-dica",
+        settings.store.atalhosRespostas ? "Clique envia · botão direito põe na caixa · Alt+1…9 envia de qualquer lugar" : "Clique envia · botão direito põe na caixa");
 
-    caixa.append(topo, lista, nova);
+    caixa.append(topo, lista, rodape, dica);
     document.body.append(caixa);
     popupRapidas = caixa;
     setTimeout(() => document.addEventListener("mousedown", foraRapidas, true));
+}
+
+/** janela flutuante (no painel da direita) */
+function caixaRespostas() {
+    const caixa = el("div", "pm-caixa pm-caixa-rap");
+    const topo = el("div", "pm-topo");
+    const dir = el("span", "pm-dir");
+    const editar = el("span", "pm-logbt", "editar");
+    editar.title = "Adicionar, renomear e apagar respostas";
+    editar.onclick = ev => {
+        ev.stopPropagation();
+        const ch = SelectedChannelStore.getChannelId();
+        if (ch) abrirRapidas(ch, caixa.getBoundingClientRect());
+    };
+    const soltar = el("span", "pm-x", "✕");
+    soltar.title = "Tirar da tela (continua no botão da barra de mensagem)";
+    soltar.onclick = ev => { ev.stopPropagation(); respostasFixas = false; salvarFixas(); };
+    dir.append(editar, soltar);
+    topo.append(el("span", undefined, "● Respostas"), dir);
+    topo.onclick = () => caixa.classList.toggle("pm-min");
+    caixa.append(topo);
+
+    const corpo = el("div", "pm-lista pm-rap-grade");
+    if (!respostas.length) corpo.append(el("div", "pm-vazio", "Clique em editar para criar."));
+    respostas.forEach((r, i) => {
+        const bt = el("button", "pm-rap-chip");
+        bt.append(el("span", "pm-rap-chip-txt", rotuloResposta(r)));
+        if (i < 9 && settings.store.atalhosRespostas) bt.append(el("span", "pm-rap-chip-n", String(i + 1)));
+        bt.title = `${textoLegivel(r.texto)}\n\nClique: enviar no canal aberto · Botão direito: pôr na caixa${i < 9 ? ` · Alt+${i + 1}` : ""}`;
+        bt.onclick = async () => {
+            bt.classList.remove("pm-ok", "pm-erro");
+            const ok = await enviarResposta(r);
+            bt.classList.add(ok ? "pm-ok" : "pm-erro");
+            setTimeout(() => bt.classList.remove("pm-ok", "pm-erro"), 900);
+        };
+        bt.oncontextmenu = ev => { ev.preventDefault(); insertTextIntoChatInputBox(r.texto); };
+        corpo.append(bt);
+    });
+    caixa.append(corpo);
+    return caixa;
 }
 
 const IconeRapidas: IconComponent = ({ height = 20, width = 20, className }) =>
@@ -1960,26 +2119,56 @@ const CSS = `
 .pm-rap-bt { display: grid; place-items: center; width: 32px; height: 32px; margin: 0 2px; padding: 0; border: 0; border-radius: 6px;
   background: transparent; color: var(--interactive-normal, #b5bac1); cursor: pointer; align-self: center; }
 .pm-rap-bt:hover { color: var(--interactive-hover, #fff); background: rgb(255 255 255 / .06); }
-.pm-rap { position: fixed; z-index: 10000; width: 290px; max-height: 60vh; display: flex; flex-direction: column;
-  background: #111214; color: #f2f3f5; border: 1px solid #2b2d31; border-radius: 12px; padding: 10px;
+.pm-rap { position: fixed; z-index: 10000; width: 320px; max-height: 70vh; display: flex; flex-direction: column;
+  background: #111214; color: #f2f3f5; border: 1px solid #2b2d31; border-radius: 14px; padding: 10px;
   box-shadow: 0 12px 40px rgb(0 0 0 / .55); outline: none; animation: pm-sobe .15s ease-out; font-family: var(--font-primary, sans-serif); }
-.pm-rap-topo { display: flex; justify-content: space-between; align-items: center; font-weight: 800; font-size: 13px; margin-bottom: 8px; }
+.pm-rap-topo { display: flex; justify-content: space-between; align-items: center; font-weight: 800; font-size: 13px; margin-bottom: 8px; gap: 8px; }
+.pm-rap-dir { display: flex; align-items: center; gap: 6px; }
+.pm-rap-fixar { background: #1e1f22; border: 1px solid #3f4147; color: #b5bac1; border-radius: 99px; padding: 2px 9px; font-size: 11px; font-weight: 700; cursor: pointer; }
+.pm-rap-fixar:hover { color: #fff; border-color: #5865f2; }
+.pm-rap-fixar.pm-ativo { color: #fff; background: #5865f233; border-color: #5865f2; }
 .pm-rap-fechar { background: none; border: 0; color: #949ba4; cursor: pointer; font-size: 12px; }
 .pm-rap-fechar:hover { color: #fff; }
 .pm-rap-lista { overflow-y: auto; display: flex; flex-direction: column; gap: 5px; min-height: 0; }
 .pm-rap-linha { display: flex; align-items: stretch; gap: 4px; }
-.pm-rap-frase { flex: 1; min-width: 0; text-align: left; background: #1e1f22; color: #dbdee1; border: 1px solid #3f4147; border-radius: 8px;
-  padding: 7px 9px; font-size: 12px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pm-rap-frase { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; text-align: left; background: #1e1f22; color: #dbdee1;
+  border: 1px solid #3f4147; border-radius: 9px; padding: 7px 9px; font-size: 12px; cursor: pointer; }
 .pm-rap-frase:hover { border-color: #5865f2; color: #fff; background: #23252a; }
-.pm-rap-apagar { background: none; border: 0; color: #6d6f78; cursor: pointer; font-size: 10px; padding: 0 4px; opacity: 0; }
-.pm-rap-linha:hover .pm-rap-apagar { opacity: 1; }
-.pm-rap-apagar:hover { color: #f23f43; }
+.pm-rap-frase.pm-erro { border-color: #f23f43; }
+.pm-rap-nome { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 1; min-width: 0; }
+.pm-rap-prev { flex: 1; min-width: 0; font-size: 11px; color: #80848e; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pm-rap-kbd { margin-left: auto; flex-shrink: 0; font: 700 9px var(--font-code, monospace); color: #949ba4; background: #2b2d31;
+  border: 1px solid #3f4147; border-bottom-width: 2px; border-radius: 4px; padding: 1px 4px; }
+.pm-rap-acoes { display: flex; flex-direction: column; justify-content: center; gap: 2px; opacity: 0; transition: opacity .1s; }
+.pm-rap-linha:hover .pm-rap-acoes { opacity: 1; }
+.pm-rap-mini { background: none; border: 0; color: #80848e; cursor: pointer; font-size: 11px; line-height: 13px; padding: 0 3px; }
+.pm-rap-mini:hover:not(:disabled) { color: #fff; }
+.pm-rap-mini:disabled { opacity: .25; cursor: default; }
+.pm-rap-apagar:hover { color: #f23f43 !important; }
 .pm-rap-vazio { font-size: 12px; color: #80848e; padding: 4px 2px; }
-.pm-rap-nova { display: flex; gap: 5px; margin-top: 8px; }
-.pm-rap-input { flex: 1; min-width: 0; background: #1e1f22; color: #fff; border: 1px solid #3f4147; border-radius: 8px; padding: 6px 8px; font-size: 12px; outline: none; }
+.pm-rap-nova { margin-top: 8px; }
+.pm-rap-add-largo { width: 100%; background: #5865f2; color: #fff; border: 0; border-radius: 9px; padding: 7px; font-size: 12px; font-weight: 800; cursor: pointer; }
+.pm-rap-add-largo:hover { filter: brightness(1.12); }
+.pm-rap-form { display: flex; flex-direction: column; gap: 5px; background: #1a1b1e; border: 1px solid #5865f2; border-radius: 10px; padding: 7px; }
+.pm-rap-input { width: 100%; box-sizing: border-box; background: #1e1f22; color: #fff; border: 1px solid #3f4147; border-radius: 8px;
+  padding: 6px 8px; font-size: 12px; outline: none; font-family: inherit; }
 .pm-rap-input:focus { border-color: #5865f2; }
-.pm-rap-add { background: #5865f2; color: #fff; border: 0; border-radius: 8px; width: 30px; font-size: 16px; font-weight: 700; cursor: pointer; }
-.pm-rap-add:hover { filter: brightness(1.15); }
+.pm-rap-area { min-height: 58px; resize: vertical; }
+.pm-rap-form-bts { display: flex; justify-content: flex-end; gap: 6px; }
+.pm-rap-salvar, .pm-rap-cancelar { border-radius: 7px; padding: 4px 11px; font-size: 12px; font-weight: 700; cursor: pointer; }
+.pm-rap-salvar { background: #5865f2; color: #fff; border: 0; }
+.pm-rap-cancelar { background: transparent; color: #b5bac1; border: 1px solid #3f4147; }
+.pm-rap-dica { font-size: 10px; color: #6d6f78; text-align: center; margin-top: 7px; }
+/* janela flutuante de respostas */
+.pm-caixa-rap { border-color: #5865f288; }
+.pm-rap-grade { display: flex; flex-wrap: wrap; gap: 5px; }
+.pm-rap-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; background: #1e1f22; color: #dbdee1; border: 1px solid #3f4147;
+  border-radius: 99px; padding: 3px 4px 3px 10px; font-size: 11.5px; font-weight: 700; cursor: pointer; transition: border-color .12s, background .12s; }
+.pm-rap-chip:hover { border-color: #5865f2; color: #fff; }
+.pm-rap-chip.pm-ok { border-color: #23a55a; background: #23a55a22; }
+.pm-rap-chip.pm-erro { border-color: #f23f43; background: #f23f4322; }
+.pm-rap-chip-txt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.pm-rap-chip-n { flex-shrink: 0; font: 800 9px var(--font-code, monospace); color: #949ba4; background: #2b2d31; border-radius: 99px; padding: 1px 6px; }
 /* ---- janela do QR Pix ---- */
 .pm-qr-fundo { position: fixed; inset: 0; z-index: 10000; background: rgb(0 0 0 / .65); backdrop-filter: blur(3px);
   display: flex; align-items: center; justify-content: center; outline: none; animation: pm-fade .15s ease-out; }
@@ -2106,9 +2295,13 @@ export default definePlugin({
             golpistas = (await DataStore.get<typeof golpistas>(GOLPE_KEY)) ?? {};
             historico = (await DataStore.get<typeof historico>(HIST_KEY)) ?? { pagos: [], decisoes: [] };
             lidos = (await DataStore.get<Record<string, number>>(LIDOS_KEY)) ?? {};
-            const salvas = await DataStore.get<string[]>(RAPIDAS_KEY);
-            const eraAntiga = salvas?.length === RAPIDAS_ANTIGAS.length && salvas.every((x, i) => x === RAPIDAS_ANTIGAS[i]);
-            respostas = salvas && !eraAntiga ? salvas : [...RAPIDAS_PADRAO];
+            // versões antigas guardavam só o texto (string)
+            const salvas = ((await DataStore.get<any[]>(RAPIDAS_KEY)) ?? [])
+                .map(x => typeof x === "string" ? { texto: x } : x)
+                .filter((x: any) => x?.texto);
+            const eraAntiga = salvas.length === RAPIDAS_ANTIGAS.length && salvas.every((x, i) => x.texto === RAPIDAS_ANTIGAS[i]);
+            respostas = salvas.length && !eraAntiga ? salvas : [...RAPIDAS_PADRAO];
+            respostasFixas = (await DataStore.get<boolean>(RAPIDAS_FIXO_KEY)) ?? false;
         } catch (e) { log("erro ao carregar", e); }
 
         estilo = el("style");
@@ -2118,6 +2311,7 @@ export default definePlugin({
         document.head.append(estiloCores);
         aplicarCores();
         document.addEventListener("keydown", atalhoResumo);
+        document.addEventListener("keydown", atalhoRespostas, true);
 
         raiz = el("div") as HTMLDivElement;
         raiz.id = "pm-raiz";
@@ -2129,6 +2323,7 @@ export default definePlugin({
         observer.observe(document.body, { childList: true, subtree: true });
 
         verificador = setInterval(verificarCanais, 60_000);
+        setTimeout(verificarCanais, 5000);
         // contagem do prazo: atualiza as etiquetas a cada segundo enquanto tiver prazo rodando
         // a cada segundo: contagem do prazo e o "!" de fila sem resposta
         relogio = setInterval(seguro("relógio", () => {
@@ -2147,6 +2342,7 @@ export default definePlugin({
         popupAlerta = null;
         fecharResumo();
         document.removeEventListener("keydown", atalhoResumo);
+        document.removeEventListener("keydown", atalhoRespostas, true);
         estiloCores?.remove();
         estiloCores = null;
         if (verificador) clearInterval(verificador);
