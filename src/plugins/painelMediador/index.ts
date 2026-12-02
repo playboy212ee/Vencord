@@ -21,10 +21,8 @@ import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
 import { insertTextIntoChatInputBox, sendMessage } from "@utils/discord";
 import definePlugin, { IconComponent, OptionType } from "@utils/types";
-// biblioteca de QR code (qrcode-generator, MIT, copiada para esta pasta)
-// @ts-ignore
-import qrcode from "./qrcode.js";
-import { ChannelStore, GuildMemberStore, Menu, NavigationRouter, React, SelectedChannelStore, UserStore } from "@webpack/common";
+import { abrirJanelaQr, type Chave, fecharQr, lerValor, QR_CSS, reais } from "./qrJanela";
+import { ChannelStore, GuildMemberStore, GuildStore, Menu, NavigationRouter, React, SelectedChannelStore, SelectedGuildStore, UserStore } from "@webpack/common";
 
 const TAG = "[PainelMediador]";
 const STORE_KEY = "PainelMediador_analises";
@@ -34,6 +32,7 @@ const GOLPE_KEY = "PainelMediador_golpistas";
 const RAPIDAS_KEY = "PainelMediador_respostas";
 const HIST_KEY = "PainelMediador_historico";
 const LIDOS_KEY = "PainelMediador_avisosLidos";
+const POS_KEY = "PainelMediador_posicao";
 const RAPIDAS_PADRAO: string[] = [];
 // lista que vinha pronta numa versão anterior: quem nunca mexeu fica com a lista vazia
 const RAPIDAS_ANTIGAS = [
@@ -510,7 +509,6 @@ function celularValido(d: string): boolean {
  * e-mail, chave aleatória, CPF válido (com dígito verificador), celular válido.
  * Número solto qualquer (ID do jogo, ID da sala, senha) NÃO conta.
  */
-interface Chave { tipo: string; valor?: string; } // valor no formato do Pix (para o QR)
 
 function extrairChave(texto: string): Chave | null {
     const t = texto.toLowerCase();
@@ -553,195 +551,15 @@ function textoComEncaminhadas(m: any): string {
     return partes.filter(Boolean).join("\n");
 }
 
-/* ---------- Pix Copia e Cola (BR Code do Banco Central) ---------- */
-function crc16(s: string): string {
-    let crc = 0xFFFF;
-    for (let i = 0; i < s.length; i++) {
-        crc ^= s.charCodeAt(i) << 8;
-        for (let b = 0; b < 8; b++) crc = (crc & 0x8000 ? (crc << 1) ^ 0x1021 : crc << 1) & 0xFFFF;
-    }
-    return crc.toString(16).toUpperCase().padStart(4, "0");
-}
-
-const ascii = (s: string, max: number) => s.normalize("NFD").replace(/[̀-ͯ]/g, "")
-    .replace(/[^A-Za-z0-9 ]/g, "").replace(/\s+/g, " ").trim().toUpperCase().slice(0, max);
-
-function pixCopiaECola(chave: string, nome: string, valor?: number): string {
-    const campo = (id: string, v: string) => id + String(v.length).padStart(2, "0") + v;
-    const corpo =
-        campo("00", "01") +
-        campo("26", campo("00", "br.gov.bcb.pix") + campo("01", chave)) +
-        campo("52", "0000") +
-        campo("53", "986") +
-        (valor && valor > 0 ? campo("54", valor.toFixed(2)) : "") +
-        campo("58", "BR") +
-        campo("59", ascii(nome, 25) || "RECEBEDOR") +
-        campo("60", "SAO PAULO") +
-        campo("62", campo("05", "***")) +
-        "6304";
-    return corpo + crc16(corpo);
-}
-
-let popupQr: HTMLDivElement | null = null;
-
-function fecharQr() {
-    popupQr?.remove();
-    popupQr = null;
-}
-
-const reais = (v: number) => v.toFixed(2).replace(".", ",");
-
-/** "4" "4,5" "4,50" "4.50" "R$ 1.250,00" -> número; vazio/0 -> undefined (valor livre) */
-function lerValor(s: string): number | undefined {
-    let t = s.replace(/[^\d,.]/g, "");
-    if (t.includes(",")) t = t.replace(/\./g, "").replace(",", ".");
-    const v = parseFloat(t);
-    return isFinite(v) && v > 0 ? Math.round(v * 100) / 100 : undefined;
-}
-
-const TIPO_ICONE: Record<string, string> = { "e-mail": "✉", "aleatória": "🔑", cpf: "🪪", cnpj: "🏢", celular: "📱" };
-
-/** chave escondida: 529.***.***-25 */
-function mascarar(c: Chave): string {
-    const v = c.valor ?? "";
-    switch (c.tipo) {
-        case "cpf": return `${v.slice(0, 3)}.***.***-${v.slice(9)}`;
-        case "cnpj": return `${v.slice(0, 2)}.***.***/****-${v.slice(12)}`;
-        case "celular": return `+55 ${v.slice(3, 5)} 9****-${v.slice(-4)}`;
-        case "e-mail": { const [u, d] = v.split("@"); return `${u.slice(0, 2)}***@${d}`; }
-        default: return v.length > 14 ? `${v.slice(0, 8)}…${v.slice(-4)}` : v;
-    }
-}
-
+/* ---------- janela do QR (qrJanela.ts) ---------- */
 function abrirQr(chave: Chave, nome: string, valorFila: number | undefined, canalNome: string, channelId?: string) {
-    fecharQr();
-    let valor = valorFila;
-    let codigo = "";
-
-    const fundo = el("div", "pm-qr-fundo") as HTMLDivElement;
-    fundo.onclick = ev => { if (ev.target === fundo) fecharQr(); };
-    fundo.tabIndex = -1;
-    fundo.onkeydown = ev => { if (ev.key === "Escape") fecharQr(); };
-
-    const card = el("div", "pm-qr");
-
-    // topo
-    const topo = el("div", "pm-qr-topo");
-    const marca = el("div", "pm-qr-marca");
-    marca.append(el("span", "pm-qr-losango"), el("span", undefined, "Pix"));
-    const sub = el("div", "pm-qr-sub", canalNome ? `Fila ${canalNome.replace(/^[^\p{L}\p{N}]+/u, "")}` : "Pagamento");
-    const x = el("button", "pm-qr-x", "✕");
-    x.onclick = fecharQr;
-    const esq = el("div");
-    esq.append(marca, sub);
-    topo.append(esq, x);
-
-    // valor (editável)
-    const caixaValor = el("div", "pm-qr-valor");
-    caixaValor.append(el("span", "pm-qr-rs", "R$"));
-    const input = el("input", "pm-qr-input") as HTMLInputElement;
-    input.inputMode = "decimal";
-    input.placeholder = "livre";
-    input.value = valor ? reais(valor) : "";
-    caixaValor.append(input);
-
-    const chips = el("div", "pm-qr-chips");
-    const chip = (txt: string, fn: () => void, title?: string) => {
-        const c = el("button", "pm-qr-chip", txt);
-        if (title) c.title = title;
-        c.onclick = fn;
-        chips.append(c);
-        return c;
-    };
-    const definir = (v: number | undefined) => { valor = v; input.value = v ? reais(v) : ""; gerar(); };
-    if (valorFila) chip(`Valor da fila · ${reais(valorFila)}`, () => definir(valorFila));
-    chip("− 1", () => definir(Math.max(0, (valor ?? 0) - 1) || undefined));
-    chip("+ 1", () => definir((valor ?? 0) + 1));
-    chip("Livre", () => definir(undefined), "QR sem valor: quem paga digita no app");
-
-    // QR
-    const moldura = el("div", "pm-qr-moldura");
-    const img = el("img") as HTMLImageElement;
-    img.alt = "QR Code Pix";
-    moldura.append(img);
-    const legenda = el("div", "pm-qr-legenda");
-
-    // chave (escondida; o olho mostra; clicar copia a chave inteira)
-    const chaveBox = el("div", "pm-qr-chave");
-    let mostrando = false;
-    const chaveTxt = el("span", "pm-qr-chave-txt", mascarar(chave));
-    chaveTxt.title = "Copiar só a chave";
-    const olho = el("span", "pm-qr-olho", "👁");
-    olho.title = "Mostrar / esconder a chave";
-    olho.onclick = () => { mostrando = !mostrando; chaveTxt.textContent = mostrando ? chave.valor! : mascarar(chave); };
-    chaveBox.append(el("span", "pm-qr-chave-ic", TIPO_ICONE[chave.tipo] ?? "🔑"), chaveTxt, el("span", "pm-qr-chave-tipo", chave.tipo), olho);
-    chaveTxt.onclick = () => navigator.clipboard.writeText(chave.valor!).then(() => {
-        chaveBox.classList.add("pm-ok");
-        const antes = chaveTxt.textContent;
-        chaveTxt.textContent = "✓ chave copiada";
-        setTimeout(() => { chaveBox.classList.remove("pm-ok"); chaveTxt.textContent = antes; }, 1200);
+    abrirJanelaQr({
+        chave, nome, valorFila, canalNome,
+        tamanho: settings.store.tamanhoQr,
+        pago: () => channelId ? filas[channelId]?.pago : undefined,
+        marcarPago: channelId ? (v?: number) => marcarPago(channelId, v) : undefined,
+        log
     });
-
-    // botão principal: copia e cola (Enter também copia)
-    const ROTULO = "📋 Copiar Pix Copia e Cola";
-    const copiar = el("button", "pm-qr-copiar", ROTULO);
-    const copiarCodigo = () => navigator.clipboard.writeText(codigo).then(() => {
-        copiar.textContent = valor ? `✓ Copiado · R$ ${reais(valor)}` : "✓ Copiado!"; copiar.classList.add("pm-ok");
-        setTimeout(() => { copiar.textContent = ROTULO; copiar.classList.remove("pm-ok"); }, 1600);
-        log(`copia e cola copiado (${chave.tipo}${valor ? `, R$ ${reais(valor)}` : ""})`);
-    });
-    copiar.onclick = copiarCodigo;
-    const previa = el("div", "pm-qr-previa");
-    previa.title = "Código Pix Copia e Cola";
-
-    // pago: nunca paga a mesma fila duas vezes
-    const fila = channelId ? filas[channelId] : undefined;
-    const jaPago = el("div", "pm-qr-japago");
-    const pagoBt = el("button", "pm-qr-pagobt");
-    const desenharPago = () => {
-        const pg = channelId ? filas[channelId]?.pago : undefined;
-        pagoBt.textContent = pg ? `✓ Pago às ${hora(pg.em)}` : "Marcar como pago";
-        pagoBt.disabled = !!pg || !channelId;
-        jaPago.textContent = pg ? `⚠ Essa fila já foi marcada como paga às ${hora(pg.em)}${pg.valor ? ` (R$ ${reais(pg.valor)})` : ""}` : "";
-        jaPago.style.display = pg ? "" : "none";
-    };
-    pagoBt.onclick = () => { if (channelId && marcarPago(channelId, valor)) desenharPago(); };
-    desenharPago();
-    if (fila?.pago) log("QR aberto numa fila que já foi paga");
-
-    const aviso = el("div", "pm-qr-aviso", "Confira o nome do recebedor no app do banco antes de confirmar. Enter copia.");
-
-    function gerar() {
-        codigo = pixCopiaECola(chave.valor!, nome, valor);
-        const qr = qrcode(0, "M");
-        qr.addData(codigo);
-        qr.make();
-        img.src = qr.createDataURL(8, 0);
-        previa.textContent = codigo;
-        img.classList.remove("pm-qr-pisca"); void img.offsetWidth; img.classList.add("pm-qr-pisca");
-        legenda.textContent = valor ? `R$ ${reais(valor)}` : "Valor livre";
-        legenda.classList.toggle("pm-livre", !valor);
-    }
-
-    let t: ReturnType<typeof setTimeout> | null = null;
-    input.oninput = () => {
-        if (t) clearTimeout(t);
-        t = setTimeout(() => { valor = lerValor(input.value); gerar(); }, 250);
-    };
-    input.onblur = () => { input.value = valor ? reais(valor) : ""; };
-    input.onkeydown = ev => { if (ev.key === "Enter") { input.blur(); copiarCodigo(); } ev.stopPropagation(); };
-    fundo.addEventListener("keydown", ev => { if (ev.key === "Enter" && ev.target === fundo) copiarCodigo(); });
-    const tam = Math.min(400, Math.max(140, settings.store.tamanhoQr || 236));
-    img.style.width = img.style.height = `${tam}px`;
-    card.style.width = `${tam + 64}px`;
-
-    card.append(topo, jaPago, caixaValor, chips, moldura, legenda, chaveBox, copiar, previa, pagoBt, aviso);
-    fundo.append(card);
-    document.body.append(fundo);
-    popupQr = fundo;
-    gerar();
-    fundo.focus();
-    log(`QR pix aberto (${chave.tipo})`);
 }
 
 function BotaoQr({ message, chave }: { message: any; chave: Chave; }) {
@@ -1177,7 +995,9 @@ function etiquetasDoCanal(id: string): Etiqueta[] {
     const a = analises.find(x => x.channelId === id);
     if (a) {
         const st = a.status ?? "pendente";
-        out.push({ k: "st-" + st, txt: STATUS_TEXTO[st], cls: "pm-tag-" + st });
+        // posição na fila de análises: quando a 1ª acaba, a 2ª vira 1ª
+        const pos = st === "pendente" ? ordenadas().filter(x => (x.status ?? "pendente") === "pendente").findIndex(x => x.channelId === id) + 1 : 0;
+        out.push({ k: "st-" + st, txt: pos ? `${STATUS_TEXTO[st]} ${pos}` : STATUS_TEXTO[st], cls: "pm-tag-" + st });
     }
     const f = filas[id];
     if (f?.golpe?.length && !f.golpeOculto && settings.store.tagGolpe) {
@@ -1326,7 +1146,10 @@ const verificarCanais = seguro("verificarCanais", () => {
 
 /* ================= avisos na direita ================= */
 type TipoAviso = "pagar" | "analise" | "bug" | "cancelar" | "inativa" | "golpe";
-interface Aviso { id: string; tipo: TipoAviso; channelId: string; guildId?: string; titulo: string; texto: string; desde: number; link?: string; }
+interface Aviso {
+    id: string; tipo: TipoAviso; channelId: string; guildId?: string; titulo: string; texto: string; desde: number; link?: string;
+    servidor?: string; nomeCompleto?: string;
+}
 
 const AVISO_TITULO: Record<TipoAviso, string> = {
     pagar: "Fila para pagar", analise: "Análise parada", bug: "Sala bugada",
@@ -1363,10 +1186,14 @@ function calcularAvisos(): Aviso[] {
         out.push({ ...a, id });
     };
 
+    const guildAberta = SelectedGuildStore.getGuildId();
     for (const [id, f] of Object.entries(filas)) {
         const canal: any = ChannelStore.getChannel(id);
         if (!canal) continue;
-        const base = { channelId: id, guildId: canal.guild_id, titulo: nomeCurto(canal.name) };
+        // canal reaproveitado para outra partida e o aviso de renomear não chegou: zera agora
+        if (f.nome && numeroDaFila(f.nome) !== numeroDaFila(canal.name)) { canalRenomeado(id, canal.name); continue; }
+        const outroServidor = canal.guild_id && canal.guild_id !== guildAberta ? GuildStore.getGuild(canal.guild_id)?.name : undefined;
+        const base = { channelId: id, guildId: canal.guild_id, titulo: nomeCurto(canal.name), servidor: outroServidor, nomeCompleto: canal.name };
         const valor = valorNumDoCanal(canal.name);
         const num = canal.name.match(/(\d+)\D*$/)?.[1];
         const tituloValor = valor ? `R$ ${reais(valor)}${num ? ` · ${num}` : ""}` : base.titulo;
@@ -1423,7 +1250,8 @@ function caixasAvisos(avisos: Aviso[]): HTMLElement[] {
             const txt = el("div", "pm-av-txt");
             const nome = el("div", "pm-av-nome", a.titulo);
             nome.onclick = () => irPara(a.guildId, a.channelId);
-            txt.append(nome, el("div", "pm-av-sub", a.texto));
+            nome.title = `#${a.nomeCompleto ?? a.titulo}${a.servidor ? ` · ${a.servidor}` : ""}`;
+            txt.append(nome, el("div", "pm-av-sub", a.servidor ? `${a.servidor} · ${a.texto}` : a.texto));
             const bts = el("div", "pm-av-bts");
             const abrir = el("button", "pm-av-ir", "⇥");
             abrir.title = "Ir para o canal";
@@ -1649,6 +1477,60 @@ function aplicarCores() {
     ].join("\n");
 }
 
+/* ================= arrastar o painel pelo título ================= */
+let arrastou = false;
+
+function posicionar(pos: { x: number; y: number; } | null) {
+    if (!raiz) return;
+    if (!pos) { raiz.style.left = ""; raiz.style.top = ""; raiz.style.right = ""; return; }
+    const larg = raiz.offsetWidth || 250;
+    const x = Math.min(Math.max(0, pos.x), window.innerWidth - larg);
+    const y = Math.min(Math.max(0, pos.y), window.innerHeight - 40);
+    raiz.style.left = `${x}px`;
+    raiz.style.top = `${y}px`;
+    raiz.style.right = "auto";
+}
+
+function ligarArrasto(r: HTMLDivElement) {
+    r.addEventListener("mousedown", ev => {
+        const topo = (ev.target as HTMLElement).closest(".pm-topo");
+        if (!topo || ev.button !== 0 || (ev.target as HTMLElement).closest("button, .pm-logbt")) return;
+        const caixa = r.getBoundingClientRect();
+        const dx = ev.clientX - caixa.left, dy = ev.clientY - caixa.top;
+        const x0 = ev.clientX, y0 = ev.clientY;
+        arrastou = false;
+        const mover = (e: MouseEvent) => {
+            if (!arrastou && Math.abs(e.clientX - x0) + Math.abs(e.clientY - y0) < 5) return;
+            arrastou = true;
+            r.classList.add("pm-arrastando");
+            posicionar({ x: e.clientX - dx, y: e.clientY - dy });
+        };
+        const soltar = () => {
+            document.removeEventListener("mousemove", mover);
+            document.removeEventListener("mouseup", soltar);
+            r.classList.remove("pm-arrastando");
+            if (arrastou) {
+                const b = r.getBoundingClientRect();
+                DataStore.set(POS_KEY, { x: b.left, y: b.top }).catch(e => log("erro ao salvar posição", e));
+            }
+        };
+        document.addEventListener("mousemove", mover);
+        document.addEventListener("mouseup", soltar);
+        ev.preventDefault();
+    });
+    // depois de arrastar, o clique não minimiza a caixa
+    r.addEventListener("click", ev => {
+        if (arrastou && (ev.target as HTMLElement).closest(".pm-topo")) { ev.stopPropagation(); arrastou = false; }
+    }, true);
+    // botão direito no título: volta pro lugar padrão
+    r.addEventListener("contextmenu", ev => {
+        if (!(ev.target as HTMLElement).closest(".pm-topo")) return;
+        ev.preventDefault();
+        posicionar(null);
+        DataStore.del(POS_KEY).catch(() => { });
+    });
+}
+
 /* ================= painel ================= */
 function caixaTickets() {
     const caixa = el("div", "pm-caixa pm-caixa-ticket");
@@ -1756,6 +1638,7 @@ const desenharPainel = seguro("desenharPainel", () => {
 /* ================= etiquetas na lista de canais ================= */
 const marcarCanais = seguro("marcarCanais", () => {
     agendado = false;
+    seguro("botão respostas", botaoRapidasNaBarra)();
     const ids = new Set([...analises.map(a => a.channelId), ...Object.keys(filas)]);
 
     document.querySelectorAll<HTMLElement>(".pm-tags").forEach(c => {
@@ -1797,7 +1680,7 @@ const marcarCanais = seguro("marcarCanais", () => {
     }
 });
 
-const assinaturaAvisos = (a: Aviso[]) => a.map(x => `${x.id}|${x.texto}`).join(";");
+const assinaturaAvisos = (a: Aviso[]) => a.map(x => `${x.id}|${x.titulo}|${x.texto}|${x.servidor ?? ""}`).join(";");
 
 function agendarMarcacao() {
     if (agendado) return;
@@ -1904,6 +1787,28 @@ const IconeRapidas: IconComponent = ({ height = 20, width = 20, className }) =>
             d: "M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2Zm8.5 2L8 12.5h3.2L10.5 16 15 9.5h-3.2l.7-3.5Z"
         }));
 
+/** coloca o botão na barra de mensagem pelo DOM; se a API do Vencord já colocou, não duplica */
+function botaoRapidasNaBarra() {
+    const barras = document.querySelectorAll<HTMLElement>('form [class*="channelTextArea"] [class*="buttons_"]');
+    for (const barra of barras) {
+        const temApi = barra.querySelector('[aria-label="Respostas rápidas"]:not(.pm-rap-bt)');
+        const nosso = barra.querySelector(".pm-rap-bt");
+        if (!settings.store.respostasRapidas || temApi) { nosso?.remove(); continue; }
+        if (nosso) continue;
+        const bt = el("button", "pm-rap-bt");
+        bt.type = "button";
+        bt.setAttribute("aria-label", "Respostas rápidas");
+        bt.title = "Respostas rápidas";
+        bt.innerHTML = `<svg width="22" height="22" viewBox="0 0 24 24"><path fill="currentColor" d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2Zm8.5 2L8 12.5h3.2L10.5 16 15 9.5h-3.2l.7-3.5Z"/></svg>`;
+        bt.onclick = ev => {
+            ev.preventDefault(); ev.stopPropagation();
+            const canal = SelectedChannelStore.getChannelId();
+            if (canal) abrirRapidas(canal, bt.getBoundingClientRect());
+        };
+        barra.prepend(bt);
+    }
+}
+
 const BotaoRapidas: ChatBarButtonFactory = ({ channel, isMainChat }) => {
     if (!isMainChat || !settings.store.respostasRapidas) return null;
     return React.createElement(ChatBarButton as any, {
@@ -1942,7 +1847,9 @@ function BotaoVitoria({ message }: { message: any; }) {
 const CSS = `
 #pm-raiz { position: fixed; top: 80px; right: 20px; z-index: 9999; width: 250px; display: flex; flex-direction: column; gap: 8px; font-family: var(--font-primary, sans-serif); }
 .pm-caixa { background: #111214f0; border: 1px solid #5865f2; border-radius: 10px; padding: 8px 9px; color: #fff; box-shadow: 0 4px 20px #0008; }
-.pm-topo { display: flex; justify-content: space-between; align-items: center; font-weight: 700; font-size: 13px; margin-bottom: 6px; cursor: pointer; user-select: none; }
+.pm-topo { display: flex; justify-content: space-between; align-items: center; font-weight: 700; font-size: 13px; margin-bottom: 6px; cursor: grab; user-select: none; }
+.pm-arrastando, .pm-arrastando * { cursor: grabbing !important; }
+.pm-arrastando { opacity: .85; }
 .pm-topo > span:first-child { color: #c9cdfb; }
 .pm-dir { display: flex; align-items: center; gap: 6px; }
 .pm-logbt { font-size: 9px; font-weight: 600; color: #6d6f78; cursor: pointer; }
@@ -2050,6 +1957,9 @@ const CSS = `
 .pm-alerta-fechar { background: transparent; color: #dbdee1; border: 1px solid #3f4147; }
 @keyframes pm-borda { 50% { border-color: #f23f4355; } }
 /* ---- respostas rápidas ---- */
+.pm-rap-bt { display: grid; place-items: center; width: 32px; height: 32px; margin: 0 2px; padding: 0; border: 0; border-radius: 6px;
+  background: transparent; color: var(--interactive-normal, #b5bac1); cursor: pointer; align-self: center; }
+.pm-rap-bt:hover { color: var(--interactive-hover, #fff); background: rgb(255 255 255 / .06); }
 .pm-rap { position: fixed; z-index: 10000; width: 290px; max-height: 60vh; display: flex; flex-direction: column;
   background: #111214; color: #f2f3f5; border: 1px solid #2b2d31; border-radius: 12px; padding: 10px;
   box-shadow: 0 12px 40px rgb(0 0 0 / .55); outline: none; animation: pm-sobe .15s ease-out; font-family: var(--font-primary, sans-serif); }
@@ -2202,7 +2112,7 @@ export default definePlugin({
         } catch (e) { log("erro ao carregar", e); }
 
         estilo = el("style");
-        estilo.textContent = CSS;
+        estilo.textContent = CSS + QR_CSS;
         document.head.append(estilo);
         estiloCores = el("style");
         document.head.append(estiloCores);
@@ -2212,6 +2122,8 @@ export default definePlugin({
         raiz = el("div") as HTMLDivElement;
         raiz.id = "pm-raiz";
         document.body.append(raiz);
+        ligarArrasto(raiz);
+        DataStore.get<{ x: number; y: number; }>(POS_KEY).then(p => { if (p) posicionar(p); }).catch(() => { });
 
         observer = new MutationObserver(() => agendarMarcacao());
         observer.observe(document.body, { childList: true, subtree: true });
@@ -2242,7 +2154,7 @@ export default definePlugin({
         verificador = relogio = null;
         observer?.disconnect();
         observer = null;
-        document.querySelectorAll(".pm-tags").forEach(t => t.remove());
+        document.querySelectorAll(".pm-tags, .pm-rap-bt").forEach(t => t.remove());
         document.querySelectorAll(".pm-tag-linha").forEach(t => t.classList.remove("pm-tag-linha"));
         fecharQr();
         raiz?.remove();
