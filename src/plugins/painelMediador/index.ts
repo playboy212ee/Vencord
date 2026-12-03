@@ -24,7 +24,7 @@ import definePlugin, { IconComponent, OptionType, PluginNative } from "@utils/ty
 import { abrirCarteira, type Ambiente, CARTEIRA_CSS, confirmarPix, dinheiro, ErroApi, FINAIS, type FilaParaPagar, type Pagamento, pagarFilas, verPix } from "./carteiraJanela";
 import { type Pedacos, Sincronia } from "./sincronia";
 import { abrirJanelaQr, type Chave, fecharQr, lerValor, QR_CSS, reais } from "./qrJanela";
-import { ChannelStore, DraftType, GuildChannelStore, GuildMemberStore, GuildStore, Menu, NavigationRouter, React, ReadStateStore, SelectedChannelStore, SelectedGuildStore, showToast, UploadHandler, UserStore } from "@webpack/common";
+import { ChannelStore, DraftType, GuildChannelStore, GuildMemberStore, GuildStore, Menu, MessageActions, NavigationRouter, React, ReadStateStore, SelectedChannelStore, SelectedGuildStore, showToast, UploadHandler, UserStore } from "@webpack/common";
 
 const TAG = "[PainelMediador]";
 const STORE_KEY = "PainelMediador_analises";
@@ -35,6 +35,7 @@ const RAPIDAS_KEY = "PainelMediador_respostas";
 const HIST_KEY = "PainelMediador_historico";
 const LIDOS_KEY = "PainelMediador_avisosLidos";
 const PIX_KEY = "PainelMediador_pixCarteira";
+const SALAS_KEY = "PainelMediador_salas";
 const SINC_KEY = "PainelMediador_sincronia";
 const POS_KEY = "PainelMediador_posicao";
 const RAPIDAS_PADRAO: { nome?: string; texto: string; }[] = [];
@@ -198,7 +199,7 @@ const settings = definePluginSettings({
     },
     atalhosRespostas: {
         type: OptionType.BOOLEAN,
-        description: "Na fila, digitar só o comando da resposta (1, 2, 3... ou o que você escolher) e Enter envia ela",
+        description: "Digitar só o comando da resposta (1, 2, 3... ou o que você escolher) e Enter envia ela",
         default: true
     },
     botaoQr: {
@@ -259,7 +260,7 @@ const settings = definePluginSettings({
     /* ---- resumo do dia ---- */
     taxaFila: {
         type: OptionType.STRING,
-        description: "RESUMO (Ctrl+Alt+R): sua taxa por fila paga, em reais (0,50) ou porcentagem (10%). Vazio = não mostra",
+        description: "RESUMO (Ctrl+Alt+R): quanto você ganha por fila (30c, 0,40 ou 10%). No resumo dá para pôr um valor para cada servidor",
         default: ""
     },
 
@@ -345,6 +346,8 @@ interface Fila {
     timer?: { inicio: number; autor: string; parado?: number; motivo?: string; liberado?: number; };
     vencedor?: { ids: string[]; nome?: string; em: number; };   // "Vencedor definido!" do bot
     rvPor?: string;                                  // quem pediu o RV que vale
+    marcado?: boolean;                               // te marcaram nessa aposta
+    v?: { em: number; org: string; orgId: string; }; // você deu .v: vira 1 partida quando a fila fechar
     pago?: { em: number; valor?: number; pix?: string; saindo?: boolean; timer?: boolean; conta?: string; };          // você marcou como pago
     ultima?: number;                                 // última mensagem no canal
     bug?: number;                                    // "bugou", "sala bugada"...
@@ -807,12 +810,22 @@ function processarFila(m: any) {
     if (!autor) return;
     const agora = m.timestamp ? Date.parse(m.timestamp) || Date.now() : Date.now();
     // canal reaproveitado para outra partida (número mudou)? começa do zero
-    if (canal && filas[m.channel_id]?.nome && numeroDaFila(filas[m.channel_id].nome!) !== numeroDaFila(canal.name))
+    if (canal && filas[m.channel_id]?.nome && numeroDaFila(filas[m.channel_id].nome!) !== numeroDaFila(canal.name)) {
+        fecharPartida(m.channel_id);
         delete filas[m.channel_id];
+    }
     const f: Fila = filas[m.channel_id] ??= { hist: {} };
     f.nome = canal?.name ?? f.nome;
     let mudou = false;
     if (agora > (f.ultima ?? 0)) f.ultima = agora;
+
+    // aposta em que te marcaram (conta uma vez por partida)
+    if (eu && canal && !f.marcado && autor.id !== eu && (m.mentions ?? []).some((u: any) => (u?.id ?? u) === eu)) {
+        f.marcado = true;
+        mudou = true;
+        historico.marcadas.push({ channelId: canal.id, canal: canal.name, valor: valorNumDoCanal(canal.name), em: agora, ...orgDe(canal.guild_id) });
+        salvarHistorico();
+    }
 
     // jogador marcado como golpe apareceu nessa fila?
     const eu0 = UserStore.getCurrentUser()?.id;
@@ -837,6 +850,7 @@ function processarFila(m: any) {
             f.pix = novo;
             mudou = true;
         };
+        if (f.v && agora > f.v.em && /(fila|partida|aposta) (foi )?(fechada|encerrada|finalizada)/.test(t)) fecharPartida(m.channel_id);
         // sempre 2 jogadores pagam
         if (t.includes("pagamento confirmado")) {
             // "Falta confirmar" = só um pagou; senão os dois pagaram
@@ -892,6 +906,9 @@ function processarFila(m: any) {
         delete f.reembolso;
         delete f.round;
         f.resp = agora; // respondeu: zera o "!"
+        const cmdV = (settings.store.textoVitoria || ".v").trim().toLowerCase(), dito = (m.content ?? "").trim().toLowerCase();
+        if (dito === cmdV || dito.startsWith(cmdV + " "))
+            f.v ??= { em: agora, ...orgDe(canal.guild_id) };
         salvarFilas(); agendarMarcacao();
         return;
     }
@@ -999,15 +1016,34 @@ function limparFlag(channelId: string, k: string) {
 
 /* ================= pago + histórico (resumo do dia) ================= */
 interface Pago { channelId: string; canal: string; valor?: number; em: number; pix?: string; }
+interface Partida { channelId: string; canal: string; valor?: number; v: number; em: number; org: string; orgId: string; }
+interface Marcada { channelId: string; canal: string; valor?: number; em: number; org: string; orgId: string; }       // aposta em que te marcaram
+interface TicketFeito { channelId: string; canal: string; motivo?: string; em: number; fim?: number; org: string; orgId: string; } // fim = ticket fechado
 interface Decisao { canal: string; status: Status; em: number; }
-let historico: { pagos: Pago[]; decisoes: Decisao[]; } = { pagos: [], decisoes: [] };
+function historicoVazio() { return { pagos: [], decisoes: [], partidas: [], marcadas: [], tickets: [] }; }
+const orgDe = (guildId: string) => ({ org: GuildStore.getGuild(guildId)?.name ?? "Sem servidor", orgId: guildId });
+let historico: { pagos: Pago[]; decisoes: Decisao[]; partidas: Partida[]; marcadas: Marcada[]; tickets: TicketFeito[]; } = historicoVazio();
+let salas: Record<string, string> = {};  // quanto você ganha por fila em cada servidor
 
 function salvarHistorico() {
     // guarda só os últimos 8 dias
     const limite = Date.now() - 8 * 86_400_000;
     historico.pagos = historico.pagos.filter(p => p.em > limite);
     historico.decisoes = historico.decisoes.filter(d => d.em > limite);
+    historico.partidas = historico.partidas.filter(d => d.v > limite);
+    historico.marcadas = historico.marcadas.filter(d => d.em > limite);
+    historico.tickets = historico.tickets.filter(d => d.em > limite);
     DataStore.set(HIST_KEY, historico).catch(e => log("erro ao salvar histórico", e));
+}
+
+/** deu .v e a fila fechou: conta 1 partida (só uma vez) */
+function fecharPartida(channelId: string) {
+    const f = filas[channelId];
+    if (!f?.v || historico.partidas.some(p => p.channelId === channelId && p.v === f.v!.em)) return;
+    const { em, org, orgId } = f.v;
+    historico.partidas.push({ channelId, canal: f.nome ?? "", valor: valorNumDoCanal(f.nome ?? ""), v: em, em: Date.now(), org, orgId });
+    log(`#${f.nome}: partida fechada`);
+    salvarHistorico();
 }
 
 function valorNumDoCanal(nome: string): number | undefined {
@@ -1264,17 +1300,22 @@ function processarTicket(m: any) {
     const pai: any = canal?.parent_id ? ChannelStore.getChannel(canal.parent_id) : null;
     const nomes = `${canal?.name ?? ""} ${pai?.name ?? ""}`.toLowerCase();
     if (!lista(settings.store.ticketPalavras).some(p => nomes.includes(p))) return;
+    const txt = textoDasEmbeds(m) + "\n" + textoDosComponentes(m.components).join("\n");
+    // só "Motivo: X" no começo da linha
+    const motivo = txt.match(/(?:^|\n)[\s*_>]*motivo[\s*_]*:[\s*_]*([^\n*]+)/i)?.[1]?.trim();
+    if (guildId && !historico.tickets.some(t => t.channelId === m.channel_id)) {
+        historico.tickets.push({ channelId: m.channel_id, canal: canal.name, motivo, em: m.timestamp ? Date.parse(m.timestamp) || Date.now() : Date.now(), ...orgDe(guildId) });
+        salvarHistorico();
+    }
     if (SelectedChannelStore.getChannelId() === m.channel_id) return;
     if (tickets.some(t => t.channelId === m.channel_id)) return;
 
-    const txt = textoDasEmbeds(m) + "\n" + textoDosComponentes(m.components).join("\n");
     tickets.push({
         channelId: m.channel_id,
         guildId,
         messageId: m.id,
         canal: canal?.name ?? m.channel_id,
-        // só "Motivo: X" no começo da linha
-        motivo: txt.match(/(?:^|\n)[\s*_>]*motivo[\s*_]*:[\s*_]*([^\n*]+)/i)?.[1]?.trim(),
+        motivo,
         hora: m.timestamp ? Date.parse(m.timestamp) || Date.now() : Date.now()
     });
     log(`ticket: #${canal?.name ?? m.channel_id}`);
@@ -1285,7 +1326,9 @@ function processarTicket(m: any) {
 function fecharCanal(channelId: string | undefined, motivo: string) {
     if (!channelId) return;
     tirarTicket(channelId);
-    if (filas[channelId]) { delete filas[channelId]; salvarFilas(); agendarMarcacao(); }
+    const tk = historico.tickets.find(t => t.channelId === channelId);
+    if (tk && !tk.fim) { tk.fim = Date.now(); salvarHistorico(); }
+    if (filas[channelId]) { fecharPartida(channelId); delete filas[channelId]; salvarFilas(); agendarMarcacao(); }
     if (!analises.some(a => a.channelId === channelId)) return;
     log(`removido (${motivo}): ${channelId}`);
     concluir(channelId);
@@ -1318,6 +1361,7 @@ function canalRenomeado(channelId: string, nomeNovo: string) {
     if (f && !f.nome) { f.nome = nomeNovo; salvarFilas(); } // filas salvas antes desta versão
     else if (f?.nome && numeroDaFila(f.nome) !== num) {
         log(`#${f.nome} virou #${nomeNovo}: partida nova, etiquetas zeradas`);
+        fecharPartida(channelId);
         delete filas[channelId];
         salvarFilas(); agendarMarcacao();
     }
@@ -1326,7 +1370,7 @@ function canalRenomeado(channelId: string, nomeNovo: string) {
 const verificarCanais = seguro("verificarCanais", () => {
     const aberto = SelectedChannelStore.getChannelId();
     if (!aberto || !ChannelStore.getChannel(aberto)) return; // Discord ainda carregando
-    const ids = new Set([...analises.map(a => a.channelId), ...tickets.map(t => t.channelId), ...Object.keys(filas)]);
+    const ids = new Set([...analises.map(a => a.channelId), ...tickets.map(t => t.channelId), ...historico.tickets.filter(t => !t.fim).map(t => t.channelId), ...Object.keys(filas)]);
     for (const id of ids) {
         if (canalFechado(id)) { fecharCanal(id, "verificação"); continue; }
         // marcado como fila por engano (ex: #comandos, #bate-papo, #sua-partida-aqui)
@@ -1352,7 +1396,7 @@ let semLogin = false;                    // esta conta não está conectada nest
 const SEM_LOGIN_KEY = "PainelMediador_semLoginOculto";
 let semLoginOculto: string[] = [];
 
-/** fi:canal:partida:campo | an:canal | tk:canal | li:aviso | px:pix | pg:canal:hora | dc:hora | go:jogador | cf:respostas */
+/** fi:canal:partida:campo | an:canal | tk:canal | li:aviso | px:pix | pg:canal:hora | pt/mc/tf:canal:hora | dc:hora | go:jogador | cf:respostas | cf:salas */
 function lerPainel(): Pedacos {
     const o: Pedacos = {};
     for (const [id, f] of Object.entries(filas)) {
@@ -1367,8 +1411,12 @@ function lerPainel(): Pedacos {
     for (const [k, v] of Object.entries(lidos)) o[`li:${k}`] = JSON.stringify(v);
     for (const [k, v] of Object.entries(pixCarteira)) o[`px:${k}`] = JSON.stringify(v);
     for (const p of historico.pagos) o[`pg:${p.channelId}:${p.em}`] = JSON.stringify(p);
+    for (const p of historico.partidas) o[`pt:${p.channelId}:${p.v}`] = JSON.stringify(p);
+    for (const p of historico.marcadas) o[`mc:${p.channelId}:${p.em}`] = JSON.stringify(p);
+    for (const p of historico.tickets) o[`tf:${p.channelId}:${p.em}`] = JSON.stringify(p);
     for (const d of historico.decisoes) o[`dc:${d.em}`] = JSON.stringify(d);
     for (const [k, v] of Object.entries(golpistas)) o[`go:${k}`] = JSON.stringify(v);
+    if (Object.keys(salas).length) o["cf:salas"] = JSON.stringify(salas);
     if (respostas.length) o["cf:respostas"] = JSON.stringify(respostas);
     return o;
 }
@@ -1389,10 +1437,15 @@ function aplicarPedaco(k: string, v: string | null, primeira = false) {
         case "li": return por(lidos, k.slice(3));
         case "px": return por(pixCarteira, a);
         case "pg": historico.pagos = historico.pagos.filter(p => `${p.channelId}:${p.em}` !== k.slice(3)); if (x) historico.pagos.push(x); return;
+        case "pt": historico.partidas = historico.partidas.filter(p => `${p.channelId}:${p.v}` !== k.slice(3)); if (x) historico.partidas.push(x); return;
+        case "mc": historico.marcadas = historico.marcadas.filter(p => `${p.channelId}:${p.em}` !== k.slice(3)); if (x) historico.marcadas.push(x); return;
+        case "tf": historico.tickets = historico.tickets.filter(p => `${p.channelId}:${p.em}` !== k.slice(3)); if (x) historico.tickets.push(x); return;
         case "dc": historico.decisoes = historico.decisoes.filter(d => String(d.em) !== a); if (x) historico.decisoes.push(x); return;
         case "go": return por(golpistas, a);
         // primeira vez neste PC: junta as frases daqui com as da conta
-        case "cf": respostas = [...(x ?? []), ...(primeira ? respostas.filter(y => !(x ?? []).some((z: any) => z.texto === y.texto)) : [])];
+        case "cf":
+            if (a === "salas") salas = { ...(primeira ? salas : {}), ...(x ?? {}) };
+            else respostas = [...(x ?? []), ...(primeira ? respostas.filter(y => !(x ?? []).some((z: any) => z.texto === y.texto)) : [])];
     }
 }
 
@@ -1406,7 +1459,7 @@ function valePedaco(k: string): boolean {
         }
         case "an": case "tk": return !canalFechado(a);
         case "li": return !!ChannelStore.getChannel(num);
-        case "pg": return Date.now() - Number(num) < DIAS_HIST;
+        case "pg": case "pt": case "mc": case "tf": return Date.now() - Number(num) < DIAS_HIST;
         case "dc": return Date.now() - Number(a) < DIAS_HIST;
     }
     return true;
@@ -1417,6 +1470,7 @@ function salvarPainel() {
     DataStore.set(LIDOS_KEY, lidos).catch(e => log("erro ao salvar avisos lidos", e));
     DataStore.set(GOLPE_KEY, golpistas).catch(e => log("erro ao salvar golpistas", e));
     DataStore.set(RAPIDAS_KEY, respostas).catch(e => log("erro ao salvar respostas rápidas", e));
+    DataStore.set(SALAS_KEY, salas).catch(e => log("erro ao salvar salas", e));
     atualizar();
 }
 
@@ -1457,9 +1511,9 @@ async function conferirConta() {
         const guardado = await DataStore.get<{ painel: Pedacos; base: Pedacos | null; }>(`${SINC_KEY}_${conta}`);
         if (antiga) {
             await DataStore.set(`${SINC_KEY}_${antiga}`, { painel: lerPainel(), base });
-            filas = {}; analises = []; tickets = []; lidos = {}; pixCarteira = {}; historico = { pagos: [], decisoes: [] };
+            filas = {}; analises = []; tickets = []; lidos = {}; pixCarteira = {}; historico = historicoVazio();
             // conta nova neste PC começa com os jogadores marcados e as frases que já estavam aqui
-            if (guardado) { golpistas = {}; respostas = []; }
+            if (guardado) { golpistas = {}; respostas = []; salas = {}; }
             for (const [k, v] of Object.entries(guardado?.painel ?? {})) aplicarPedaco(k, v);
             log("outra conta do Discord: painel trocado");
         }
@@ -1690,42 +1744,48 @@ let popupResumo: HTMLDivElement | null = null;
 
 function fecharResumo() { popupResumo?.remove(); popupResumo = null; }
 
-/** taxa de uma fila: "0,50" (reais) ou "10%" */
-function taxaDe(valor: number | undefined): number {
-    const t = (settings.store.taxaFila ?? "").trim();
+/** quanto você ganha por fila nesse servidor: "30c", "0,40" ou "10%" */
+function salaDe(orgId: string, valor: number | undefined): number {
+    const t = (salas[orgId] ?? settings.store.taxaFila ?? "").trim();
     if (!t) return 0;
     if (t.endsWith("%")) return valor ? Math.round(valor * (parseFloat(t.replace(",", ".")) || 0)) / 100 : 0;
-    return lerValor(t) ?? 0;
+    const cent = /^(\d+)\s*c/i.exec(t)?.[1];
+    return cent ? +cent / 100 : lerValor(t) ?? 0;
 }
 
 function dadosResumo() {
     const ini = new Date(); ini.setHours(0, 0, 0, 0);
-    const pagos = historico.pagos.filter(p => p.em >= ini.getTime()).sort((a, b) => a.em - b.em);
-    const totalPago = pagos.reduce((s, p) => s + (p.valor ?? 0), 0);
+    const hoje = historico.partidas.filter(p => p.v >= ini.getTime()).sort((a, b) => a.v - b.v);
+    const orgs = [...new Set(hoje.map(p => p.orgId))].map(id => {
+        const lst = hoje.filter(p => p.orgId === id);
+        return { id, nome: lst.at(-1)!.org, lst, total: lst.reduce((t, p) => t + (p.valor ?? 0), 0), sala: lst.reduce((t, p) => t + salaDe(id, p.valor), 0) };
+    }).sort((a, b) => b.lst.length - a.lst.length);
+    const pagos = historico.pagos.filter(p => p.em >= ini.getTime());
     const faltam = Object.entries(filas)
         .filter(([id, f]) => f.timer && !f.timer.parado && !f.pago && ChannelStore.getChannel(id))
         .map(([id]) => ({ canal: (ChannelStore.getChannel(id) as any).name as string, valor: valorNumDoCanal((ChannelStore.getChannel(id) as any).name) }));
-    const totalFalta = faltam.reduce((s, f) => s + (f.valor ?? 0), 0);
-    const taxas = pagos.map(p => taxaDe(p.valor));
-    const totalTaxa = taxas.reduce((s, t) => s + t, 0);
     const dec = historico.decisoes.filter(d => d.em >= ini.getTime());
-    return { pagos, totalPago, faltam, totalFalta, taxas, totalTaxa, ss: dec.filter(d => d.status === "ss").length, venc: dec.filter(d => d.status === "vencedor").length };
+    return {
+        partidas: hoje.length, orgs, total: orgs.reduce((t, o) => t + o.total, 0), salas: orgs.reduce((t, o) => t + o.sala, 0),
+        pagos: pagos.length, totalPago: pagos.reduce((t, p) => t + (p.valor ?? 0), 0),
+        faltam, totalFalta: faltam.reduce((t, f) => t + (f.valor ?? 0), 0),
+        ss: dec.filter(d => d.status === "ss").length, venc: dec.filter(d => d.status === "vencedor").length
+    };
 }
 
 function textoResumo(): string {
     const d = dadosResumo();
     const linhas = [
         `📊 Resumo ${new Date().toLocaleDateString("pt-BR")}`,
-        `Filas pagas: ${d.pagos.length}`,
-        `Total pago: R$ ${reais(d.totalPago)}`,
+        `Partidas: ${d.partidas} (R$ ${reais(d.total)} em apostas)`,
+        `Filas pagas: ${d.pagos} (R$ ${reais(d.totalPago)})`,
         `Falta pagar: ${d.faltam.length}${d.faltam.length ? ` (R$ ${reais(d.totalFalta)})` : ""}`
     ];
-    if (settings.store.taxaFila?.trim()) linhas.push(`Minha taxa: R$ ${reais(d.totalTaxa)}`);
+    if (d.salas) linhas.push(`Ganhei: R$ ${reais(d.salas)}`);
     if (d.ss || d.venc) linhas.push(`Análises: ${d.ss + d.venc} (${d.ss} SS, ${d.venc} vencedor)`);
-    if (d.pagos.length) {
-        linhas.push("", "Filas:");
-        d.pagos.forEach((p, i) => linhas.push(`${hora(p.em)} · ${nomeCurto(p.canal)} · ${p.valor ? `R$ ${reais(p.valor)}` : "?"}`
-            + (settings.store.taxaFila?.trim() ? ` · taxa R$ ${reais(d.taxas[i])}` : "")));
+    for (const o of d.orgs) {
+        linhas.push("", `${o.nome}: ${o.lst.length} partida${o.lst.length > 1 ? "s" : ""} · R$ ${reais(o.total)}${o.sala ? ` · ganhei R$ ${reais(o.sala)}` : ""}`);
+        for (const p of o.lst) linhas.push(`${hora(p.v)} · ${nomeCurto(p.canal)} · ${p.valor ? `R$ ${reais(p.valor)}` : "?"}`);
     }
     return linhas.join("\n");
 }
@@ -1748,24 +1808,41 @@ function abrirResumo() {
     const grade = el("div", "pm-res-grade");
     const bloco = (rot: string, val: string, cls = "") => {
         const b = el("div", "pm-res-bloco " + cls);
-        b.append(el("div", "pm-res-val", val), el("div", "pm-res-rot", rot));
+        const v = el("div", "pm-res-val", val);
+        b.append(v, el("div", "pm-res-rot", rot));
         grade.append(b);
+        return v;
     };
-    bloco("filas pagas", String(d.pagos.length));
-    bloco("total pago", `R$ ${reais(d.totalPago)}`, "pm-res-verde");
+    bloco("partidas", String(d.partidas));
+    bloco("total em apostas", `R$ ${reais(d.total)}`, "pm-res-azul");
+    bloco("filas pagas", d.pagos ? `${d.pagos} · R$ ${reais(d.totalPago)}` : "0", "pm-res-verde");
     bloco("falta pagar", d.faltam.length ? `${d.faltam.length} · R$ ${reais(d.totalFalta)}` : "0", d.faltam.length ? "pm-res-verm" : "");
-    if (settings.store.taxaFila?.trim()) bloco("sua taxa", `R$ ${reais(d.totalTaxa)}`, "pm-res-azul");
-    else bloco("análises", `${d.ss + d.venc}`);
+    bloco("análises", `${d.ss + d.venc}`);
+    const blocoSalas = bloco("você ganhou", `R$ ${reais(d.salas)}`, "pm-res-verde");
 
     const lst = el("div", "pm-res-lista");
-    if (!d.pagos.length) lst.append(el("div", "pm-vazio", "Nenhuma fila marcada como paga hoje. Use o botão Pago."));
-    d.pagos.forEach((p, i) => {
-        const l = el("div", "pm-res-linha");
-        l.append(el("span", "pm-res-h", hora(p.em)), el("span", "pm-res-n", nomeCurto(p.canal)),
-            el("span", "pm-res-v", p.valor ? `R$ ${reais(p.valor)}` : "?"));
-        if (settings.store.taxaFila?.trim()) l.append(el("span", "pm-res-t", `+${reais(d.taxas[i])}`));
-        lst.append(l);
-    });
+    if (!d.partidas) lst.append(el("div", "pm-vazio", "Nenhuma partida fechada hoje. Conta quando você dá .v e a fila fecha."));
+    for (const o of d.orgs) {
+        const cab = el("div", "pm-res-org");
+        const sala = el("input", "pm-res-sala") as HTMLInputElement;
+        sala.placeholder = settings.store.taxaFila?.trim() || "por fila";
+        sala.title = `Quanto você ganha por fila em ${o.nome}: 30c, 0,40, 1 ou 10%`;
+        sala.setAttribute("aria-label", sala.title);
+        sala.value = salas[o.id] ?? "";
+        sala.onkeydown = ev => { if (ev.key !== "Escape") ev.stopPropagation(); };
+        sala.onchange = () => {
+            if (sala.value.trim()) salas[o.id] = sala.value.trim(); else delete salas[o.id];
+            DataStore.set(SALAS_KEY, salas).catch(e => log("erro ao salvar salas", e));
+            blocoSalas.textContent = `R$ ${reais(dadosResumo().salas)}`;
+        };
+        cab.append(el("span", "pm-res-org-n", o.nome), el("span", "pm-res-org-t", `${o.lst.length} · R$ ${reais(o.total)}`), sala);
+        lst.append(cab);
+        for (const p of o.lst) {
+            const l = el("div", "pm-res-linha");
+            l.append(el("span", "pm-res-h", hora(p.v)), el("span", "pm-res-n", nomeCurto(p.canal)), el("span", "pm-res-v", p.valor ? `R$ ${reais(p.valor)}` : "?"));
+            lst.append(l);
+        }
+    }
     if (d.faltam.length) {
         lst.append(el("div", "pm-res-sep", "Falta pagar"));
         for (const f of d.faltam) {
@@ -1780,7 +1857,7 @@ function abrirResumo() {
         copiar.textContent = "✓ Copiado!"; copiar.classList.add("pm-ok");
         setTimeout(() => { copiar.textContent = "📋 Copiar resumo"; copiar.classList.remove("pm-ok"); }, 1500);
     });
-    card.append(topo, grade, lst, copiar, el("div", "pm-qr-aviso", "Ctrl+Alt+R abre e fecha · conta as filas marcadas como Pago"));
+    card.append(topo, grade, lst, copiar, el("div", "pm-qr-aviso", "Ctrl+Alt+R abre e fecha · conta cada fila fechada com .v"));
     fundo.append(card);
     document.body.append(fundo);
     popupResumo = fundo;
@@ -2229,14 +2306,30 @@ async function enviarResposta(r: Resposta, channelId = SelectedChannelStore.getC
 const limparCmd = (t: string) => t.trim().replace(/\s+/g, " ").toLowerCase();
 const comandoDe = (r: Resposta, i: number) => r.cmd || String(i + 1);
 
-/** mensagem só com o comando ("1" ou "pg" + Enter), em fila ou ticket: sai a resposta. "10 min" vai normal */
+/** mensagem só com o comando ("1" ou "pg" + Enter), em qualquer canal de servidor: sai a resposta. "10 min" vai normal */
 function trocarComando(channelId: string, msg: { content: string; }) {
     if (!settings.store.respostasRapidas || !settings.store.atalhosRespostas) return;
     const t = limparCmd(msg.content);
+    // o comando do bot (.v) nunca é trocado
+    if (!t || t === limparCmd(settings.store.textoVitoria)) return;
     // comando escolhido por você ganha do número da posição
-    const r = t && (respostas.find(x => x.cmd === t) ?? respostas.find((x, i) => comandoDe(x, i) === t));
-    const canal: any = ChannelStore.getChannel(channelId);
-    if (r && canal?.guild_id && (ehFila(canal) || ehTopico(canal))) msg.content = r.texto;
+    const r = respostas.find(x => x.cmd === t) ?? respostas.find((_, i) => String(i + 1) === t);
+    if (r && (ChannelStore.getChannel(channelId) as any)?.guild_id) msg.content = r.texto;
+}
+
+/** todo envio do Discord passa por aqui; assim não depende de encaixe no código da caixa de mensagem */
+let enviarOriginal: ((...a: any[]) => any) | null = null;
+function ligarComandos() {
+    if (enviarOriginal) return;
+    const original = enviarOriginal = MessageActions.sendMessage;
+    MessageActions.sendMessage = function (this: any, canal: string, msg: any, ...resto: any[]) {
+        if (typeof msg?.content === "string") seguro("comando da resposta", trocarComando)(canal, msg);
+        return original.call(this, canal, msg, ...resto);
+    };
+}
+function desligarComandos() {
+    if (enviarOriginal) MessageActions.sendMessage = enviarOriginal;
+    enviarOriginal = null;
 }
 
 function fecharRapidas() {
@@ -2373,7 +2466,7 @@ function abrirRapidas(channelId: string, ancora: DOMRect) {
     };
     rodape.append(nova);
     const dica = el("div", "pm-rap-dica",
-        settings.store.atalhosRespostas ? "Clique envia · botão direito põe na caixa · na fila, digite o comando e Enter" : "Clique envia · botão direito põe na caixa");
+        settings.store.atalhosRespostas ? "Clique envia · botão direito põe na caixa · ou digite o comando e Enter" : "Clique envia · botão direito põe na caixa");
 
     caixa.append(topo, lista, rodape, dica);
     document.body.append(caixa);
@@ -2407,7 +2500,7 @@ function caixaRespostas() {
         const bt = el("button", "pm-rap-chip");
         bt.append(el("span", "pm-rap-chip-txt", rotuloResposta(r)));
         if (settings.store.atalhosRespostas) bt.append(el("span", "pm-rap-chip-n", comandoDe(r, i)));
-        bt.title = `${textoLegivel(r.texto)}\n\nClique: enviar no canal aberto · Botão direito: pôr na caixa${settings.store.atalhosRespostas ? ` · Ou digite ${comandoDe(r, i)} e Enter na fila` : ""}`;
+        bt.title = `${textoLegivel(r.texto)}\n\nClique: enviar no canal aberto · Botão direito: pôr na caixa${settings.store.atalhosRespostas ? ` · Ou digite ${comandoDe(r, i)} e Enter` : ""}`;
         bt.onclick = async () => {
             bt.classList.remove("pm-ok", "pm-erro");
             const ok = await enviarResposta(r);
@@ -2584,6 +2677,11 @@ const CSS = `
 .pm-res-v { font-weight: 700; font-variant-numeric: tabular-nums; }
 .pm-res-t { font-size: 10px; color: #8ea1ff; }
 .pm-res-falta .pm-res-v { color: #ff6b6e; }
+.pm-res-org { display: flex; align-items: center; gap: 8px; margin: 8px 0 2px; font-size: 12px; }
+.pm-res-org-n { flex: 1; min-width: 0; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pm-res-org-t { color: #b5bac1; font-variant-numeric: tabular-nums; }
+.pm-res-sala { width: 58px; box-sizing: border-box; background: #0f1012; color: #fff; border: 1px solid #3f4147; border-radius: 6px; padding: 3px 6px; font: inherit; font-size: 11px; text-align: right; }
+.pm-res-lista { scrollbar-width: thin; scrollbar-color: #4e5058 transparent; }
 .pm-res-sep { font-size: 10px; color: #949ba4; text-transform: uppercase; margin: 6px 0 2px; }
 /* ---- avisos ---- */
 .pm-aviso { --pm-av: #23a55a; border-color: #2b2d31; background: #0b0c0ef5; }
@@ -2746,8 +2844,6 @@ export default definePlugin({
     enabledByDefault: true,
     settings,
 
-    onBeforeMessageSend: seguro("comando da resposta", trocarComando),
-
     // botão direito no jogador (nome, avatar ou perfil) -> Marcar como golpe
     contextMenus: {
         "user-context": menuGolpe,
@@ -2799,7 +2895,8 @@ export default definePlugin({
             filas = (await DataStore.get<Record<string, Fila>>(FILA_KEY)) ?? {};
             golpistas = (await DataStore.get<typeof golpistas>(GOLPE_KEY)) ?? {};
             pixCarteira = (await DataStore.get<typeof pixCarteira>(PIX_KEY)) ?? {};
-            historico = (await DataStore.get<typeof historico>(HIST_KEY)) ?? { pagos: [], decisoes: [] };
+            historico = { ...historicoVazio(), ...await DataStore.get<Partial<typeof historico>>(HIST_KEY) };
+            salas = (await DataStore.get<typeof salas>(SALAS_KEY)) ?? {};
             lidos = (await DataStore.get<Record<string, number>>(LIDOS_KEY)) ?? {};
             // versões antigas guardavam só o texto (string)
             const salvas = ((await DataStore.get<any[]>(RAPIDAS_KEY)) ?? [])
@@ -2821,6 +2918,7 @@ export default definePlugin({
         document.head.append(estiloCores);
         aplicarCores();
         document.addEventListener("keydown", atalhoResumo);
+        seguro("ligar comandos", ligarComandos)();
 
         raiz = el("div") as HTMLDivElement;
         raiz.id = "pm-raiz";
@@ -2856,6 +2954,7 @@ export default definePlugin({
         popupAlerta = null;
         fecharResumo();
         document.removeEventListener("keydown", atalhoResumo);
+        desligarComandos();
         estiloCores?.remove();
         estiloCores = null;
         if (conferidorPix) clearInterval(conferidorPix);
