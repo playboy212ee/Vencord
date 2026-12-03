@@ -232,7 +232,8 @@ const settings = definePluginSettings({
     avisoBug: { type: OptionType.BOOLEAN, description: "Aviso: sala bugada", default: true },
     avisoCancelar: { type: OptionType.BOOLEAN, description: "Aviso: pedido de cancelar", default: true },
     avisoInativa: { type: OptionType.BOOLEAN, description: "Aviso: fila inativa", default: true },
-    tempoInativa: { type: OptionType.NUMBER, description: "Fila inativa depois de (minutos sem mensagem)", default: 10 },
+    tempoInativa: { type: OptionType.NUMBER, description: "Fila inativa: um jogador pagou e o outro sumiu há (minutos sem mensagem)", default: 10 },
+    tempoJogando: { type: OptionType.NUMBER, description: "Fila inativa: partida começou e ninguém fala há (minutos sem mensagem)", default: 30 },
     avisoGolpe: { type: OptionType.BOOLEAN, description: "Aviso: pessoa marcada como golpe na fila", default: true },
     alertaPagueAqui: {
         type: OptionType.BOOLEAN,
@@ -325,7 +326,6 @@ interface Fila {
     round?: number;                                  // falaram de round (raund, rounde...)
     pixOk?: boolean;                                 // os 2 pagaram ou sala criada: não volta pra 0/2
     pix?: string;                                    // "1/2"
-    pixDesde?: number;
     resp?: number;                                   // última vez que você falou no canal
     vistos?: string[];                               // jogadores que apareceram na fila
     golpe?: string[];                                // desses, os marcados como golpe
@@ -826,7 +826,6 @@ function processarFila(m: any) {
         const setarPix = (novo: string | undefined) => {
             if (f.pix === novo) return;
             f.pix = novo;
-            if (novo) f.pixDesde ??= agora; else delete f.pixDesde;
             mudou = true;
         };
         // sempre 2 jogadores pagam
@@ -980,7 +979,7 @@ function limparFlag(channelId: string, k: string) {
     if (k === "rv") delete f.rv;
     if (k === "recriar") delete f.recriar;
     if (k === "round") delete f.round;
-    if (k === "pix") { delete f.pix; delete f.pixDesde; }
+    if (k === "pix") delete f.pix;
     if (k === "alerta") f.resp = Date.now();
     if (k === "golpe") f.golpeOculto = true;
     if (k === "timer" && f.timer) f.timer.parado = Date.now();
@@ -1186,10 +1185,10 @@ function etiquetasDoCanal(id: string): Etiqueta[] {
         out.unshift({ k: "golpe", txt: "⚠ GOLPE?", cls: "pm-tag-golpe", dica: `Possível golpe: ${nomes}` });
     }
     if (f) {
-        // "!" = alguma pendência (dúvida, reembolso, rv, pix, pagar) há mais de X min sem você responder
+        // "!" = alguma pendência (dúvida, reembolso, rv, pagar) há mais de X min sem você responder
         const s = settings.store;
         const estouro = f.timer && !f.timer.parado && !f.pago ? fimDoPrazo(f) : undefined;
-        const pend = [f.duvida, f.reembolso, f.rv, f.recriar, f.round, f.pixDesde, estouro]
+        const pend = [f.duvida, f.reembolso, f.rv, f.recriar, f.round, estouro]
             .filter((t): t is number => !!t && t > (f.resp ?? 0) && t <= Date.now());
         if (pend.length && Date.now() - Math.min(...pend) > (settings.store.tempoAlerta || 5) * 60_000)
             out.unshift({ k: "alerta", txt: "!", cls: "pm-tag-alerta" });
@@ -1403,10 +1402,11 @@ function calcularAvisos(): Aviso[] {
             const nomes = f.golpe.map(g => golpistas[g]?.nome ?? g).join(", ");
             add({ ...base, tipo: "golpe", desde: f.golpeEm ?? 1, texto: `Marcado como golpe: ${nomes}` });
         }
-        // fila que teve movimento nas últimas 3h, ficou parada e não foi paga
+        // jogando, ninguém escreve: só avisa se passar do tempo de uma partida. Fila se formando (ninguém pagou) não avisa
+        const limite = f.pixOk ? s.tempoJogando || 30 : f.pix === "1/2" ? s.tempoInativa || 10 : Infinity;
         const parada = f.ultima ? agora - f.ultima : 0;
         // e só fila de verdade (o bot da fila mandou coisa nela), não canal com nome parecido
-        if (s.avisoInativa && f.bot && f.ultima && !f.pago && parada > (s.tempoInativa || 10) * 60_000 && parada < 3 * 3_600_000)
+        if (s.avisoInativa && f.bot && f.ultima && !f.pago && parada > limite * 60_000 && parada < 3 * 3_600_000)
             add({ ...base, tipo: "inativa", desde: f.ultima, texto: `Sem mensagem há ${minDesde(f.ultima)} min` });
     }
 
