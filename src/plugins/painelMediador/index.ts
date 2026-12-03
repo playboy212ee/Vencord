@@ -228,7 +228,8 @@ const settings = definePluginSettings({
         description: "AVISOS: janela de avisos na direita da tela",
         default: true
     },
-    avisoAtivas: { type: OptionType.BOOLEAN, description: "Caixa com quantas filas estão ativas agora", default: true },
+    avisoAtivas: { type: OptionType.BOOLEAN, description: "Filas ativas: resumo (quantas para pagar, em análise, jogando...)", default: true },
+    ativasLista: { type: OptionType.BOOLEAN, description: "Filas ativas: lista com cada fila", default: false },
     sincronizar: {
         type: OptionType.BOOLEAN,
         description: "Mesmo painel em todos os PCs desta conta (precisa da carteira conectada; o painel fica salvo no servidor da carteira)",
@@ -1883,7 +1884,6 @@ const FASES: [Fase, string, string][] = [
     ["pagar", "para pagar", "#23a55a"], ["analise", "em análise", "#f0b232"],
     ["jogando", "jogando", "#5865f2"], ["pagamento", "esperando pagamento", "#949ba4"]
 ];
-let ativasAbertas = false;
 
 /** filas abertas, com movimento nas últimas 3 h e ainda não pagas */
 function filasAtivas() {
@@ -1898,16 +1898,34 @@ function filasAtivas() {
     }
     return out.sort((a, b) => FASES.findIndex(x => x[0] === a.fase) - FASES.findIndex(x => x[0] === b.fase) || a.ultima - b.ultima);
 }
-const assinaturaAtivas = () => settings.store.avisoAtivas ? filasAtivas().map(x => `${x.id}${x.fase}${x.canal?.name}`).join() : "";
+function assinaturaAtivas() {
+    const { avisoAtivas, ativasLista } = settings.store;
+    const lst = avisoAtivas || ativasLista ? filasAtivas() : [];
+    return lst.length ? `${avisoAtivas}${ativasLista}` + lst.map(x => `${x.id}${x.fase}${x.canal?.name}`).join() : "";
+}
 let sigAtivas = "";
 
 function caixaAtivas(): HTMLElement {
     const lst = filasAtivas();
-    const caixa = el("div", `pm-caixa pm-ativas${ativasAbertas ? "" : " pm-min"}`);
+    const st = settings.store;
+    const caixa = el("div", `pm-caixa pm-ativas${st.ativasLista ? "" : " pm-min"}`);
     const topo = el("div", "pm-topo");
-    topo.title = "Ver a lista";
-    topo.append(el("span", undefined, "● Filas ativas"), el("span", "pm-cont", String(lst.length)));
-    topo.onclick = () => { ativasAbertas = !ativasAbertas; caixa.classList.toggle("pm-min", !ativasAbertas); };
+    topo.title = st.ativasLista ? "Esconder a lista" : "Ver a lista";
+    const total = lst.reduce((t, x) => t + (valorNumDoCanal(x.canal.name) ?? 0), 0);
+    const dir = el("span", "pm-dir");
+    if (total) {
+        const t = el("span", "pm-at-total", `R$ ${reais(total)}`);
+        t.title = "Total de apostas das filas ativas";
+        dir.append(t);
+    }
+    dir.append(el("span", "pm-cont", String(lst.length)));
+    topo.append(el("span", undefined, "● Filas ativas"), dir);
+    // sem o resumo, esconder a lista sumiria com a caixa inteira: aí só recolhe
+    topo.onclick = () => {
+        if (!st.avisoAtivas) { caixa.classList.toggle("pm-min"); return; }
+        st.ativasLista = !st.ativasLista;
+        desenharPainel();
+    };
     const resumo = el("div", "pm-at-resumo");
     for (const [fase, nome, cor] of FASES) {
         const n = lst.filter(x => x.fase === fase).length;
@@ -1926,7 +1944,7 @@ function caixaAtivas(): HTMLElement {
         item.onclick = () => irPara(x.canal.guild_id, x.id);
         corpo.append(item);
     }
-    caixa.append(topo, resumo, corpo);
+    caixa.append(topo, ...(st.avisoAtivas ? [resumo] : []), corpo);
     return caixa;
 }
 
@@ -2419,6 +2437,7 @@ const CSS = `
 .pm-vazio { font-size: 12px; color: #80848e; margin-bottom: 6px; }
 .pm-min .pm-lista { display: none; }
 .pm-ativas { border-color: #5865f288; }
+.pm-at-total { color: #57d98a; font-size: 12px; }
 .pm-at-resumo { display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: 11px; color: #c4c9d0; }
 .pm-at-resumo span::before, .pm-at-fase::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--pm-at); margin-right: 5px; }
 .pm-ativas .pm-lista { margin-top: 6px; }
