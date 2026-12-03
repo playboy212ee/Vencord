@@ -198,7 +198,7 @@ const settings = definePluginSettings({
     },
     atalhosRespostas: {
         type: OptionType.BOOLEAN,
-        description: "Na fila, digitar só o número (1, 2, 3...) e Enter envia a resposta rápida daquela posição",
+        description: "Na fila, digitar só o comando da resposta (1, 2, 3... ou o que você escolher) e Enter envia ela",
         default: true
     },
     botaoQr: {
@@ -2161,7 +2161,7 @@ function atualizar() {
 
 /* ================= botão "Setar vitória" ================= */
 /* ================= respostas rápidas (barra de mensagem + janela flutuante) ================= */
-interface Resposta { nome?: string; texto: string; }
+interface Resposta { nome?: string; texto: string; cmd?: string; } // cmd: comando escolhido; sem ele, é o número da posição
 let respostas: Resposta[] = [];
 let respostasFixas = false;              // janela flutuante no painel
 let popupRapidas: HTMLDivElement | null = null;
@@ -2195,11 +2195,15 @@ async function enviarResposta(r: Resposta, channelId = SelectedChannelStore.getC
     }
 }
 
-/** mensagem só com o número ("1" + Enter), em fila ou ticket: sai a resposta daquela posição. "10 min" vai normal */
-function trocarNumero(channelId: string, msg: { content: string; }) {
+const limparCmd = (t: string) => t.trim().replace(/\s+/g, " ").toLowerCase();
+const comandoDe = (r: Resposta, i: number) => r.cmd || String(i + 1);
+
+/** mensagem só com o comando ("1" ou "pg" + Enter), em fila ou ticket: sai a resposta. "10 min" vai normal */
+function trocarComando(channelId: string, msg: { content: string; }) {
     if (!settings.store.respostasRapidas || !settings.store.atalhosRespostas) return;
-    const n = /^\s*([1-9]\d?)\s*$/.exec(msg.content)?.[1];
-    const r = n && respostas[+n - 1];
+    const t = limparCmd(msg.content);
+    // comando escolhido por você ganha do número da posição
+    const r = t && (respostas.find(x => x.cmd === t) ?? respostas.find((x, i) => comandoDe(x, i) === t));
     const canal: any = ChannelStore.getChannel(channelId);
     if (r && canal?.guild_id && (ehFila(canal) || ehTopico(canal))) msg.content = r.texto;
 }
@@ -2221,6 +2225,11 @@ function formResposta(inicial: Resposta | null, salvar: (r: Resposta) => void, c
     nome.placeholder = "Nome (opcional) — ex: Reembolso";
     nome.maxLength = 40;
     nome.value = inicial?.nome ?? "";
+    const cmd = el("input", "pm-rap-input") as HTMLInputElement;
+    cmd.placeholder = "Comando (opcional) — ex: pg";
+    cmd.maxLength = 20;
+    cmd.value = inicial?.cmd ?? "";
+    const erro = el("div", "pm-rap-form-erro");
     const texto = el("textarea", "pm-rap-input pm-rap-area") as HTMLTextAreaElement;
     texto.placeholder = "Mensagem que vai ser enviada";
     texto.maxLength = 2000;
@@ -2231,7 +2240,12 @@ function formResposta(inicial: Resposta | null, salvar: (r: Resposta) => void, c
     const confirmar = () => {
         const t = texto.value.trim();
         if (!t) { texto.focus(); return; }
-        salvar({ nome: nome.value.trim() || undefined, texto: t });
+        const c = limparCmd(cmd.value);
+        const igual = c && respostas.find(x => x !== inicial && x.cmd === c);
+        erro.textContent = c.startsWith("/") ? "O comando não pode começar com / (o Discord usa para os dele)."
+            : igual ? `O comando "${c}" já é de "${rotuloResposta(igual).slice(0, 30)}".` : "";
+        if (erro.textContent) { cmd.focus(); return; }
+        salvar({ nome: nome.value.trim() || undefined, texto: t, cmd: c || undefined });
     };
     ok.onclick = confirmar;
     no.onclick = cancelar;
@@ -2242,9 +2256,10 @@ function formResposta(inicial: Resposta | null, salvar: (r: Resposta) => void, c
         if (ev.key === "Escape") { ev.preventDefault(); cancelar(); }
     };
     nome.onkeydown = teclas;
+    cmd.onkeydown = teclas;
     texto.onkeydown = teclas;
     bts.append(no, ok);
-    f.append(nome, texto, bts);
+    f.append(nome, cmd, texto, erro, bts);
     setTimeout(() => (inicial ? texto : nome).focus());
     return f;
 }
@@ -2284,7 +2299,7 @@ function abrirRapidas(channelId: string, ancora: DOMRect) {
             const bt = el("button", "pm-rap-frase");
             bt.append(el("span", "pm-rap-nome", rotuloResposta(r)));
             if (r.nome) bt.append(el("span", "pm-rap-prev", textoLegivel(r.texto)));
-            if (settings.store.atalhosRespostas) bt.append(el("kbd", "pm-rap-kbd", String(i + 1)));
+            if (settings.store.atalhosRespostas) bt.append(el("kbd", "pm-rap-kbd", comandoDe(r, i)));
             bt.title = `${textoLegivel(r.texto)}\n\nClique: enviar · Botão direito: colocar na caixa para editar antes`;
             bt.onclick = async () => {
                 if (await enviarResposta(r, channelId)) fecharRapidas();
@@ -2293,11 +2308,11 @@ function abrirRapidas(channelId: string, ancora: DOMRect) {
             bt.oncontextmenu = ev => { ev.preventDefault(); insertTextIntoChatInputBox(r.texto); fecharRapidas(); };
             const acoes = el("div", "pm-rap-acoes");
             const subir = el("button", "pm-rap-mini", "↑");
-            subir.title = "Subir (muda o atalho)";
+            subir.title = "Subir (muda o número)";
             subir.disabled = i === 0;
             subir.onclick = () => { [respostas[i - 1], respostas[i]] = [respostas[i], respostas[i - 1]]; salvarRespostas(); desenhar(); };
             const editar = el("button", "pm-rap-mini", "✎");
-            editar.title = "Renomear / editar";
+            editar.title = "Editar nome, comando e mensagem";
             editar.onclick = () => {
                 fecharEdicao?.();
                 const form = formResposta(r, novo => { respostas[i] = novo; salvarRespostas(); desenhar(); }, () => desenhar());
@@ -2327,7 +2342,7 @@ function abrirRapidas(channelId: string, ancora: DOMRect) {
     };
     rodape.append(nova);
     const dica = el("div", "pm-rap-dica",
-        settings.store.atalhosRespostas ? "Clique envia · botão direito põe na caixa · na fila, digite o número e Enter" : "Clique envia · botão direito põe na caixa");
+        settings.store.atalhosRespostas ? "Clique envia · botão direito põe na caixa · na fila, digite o comando e Enter" : "Clique envia · botão direito põe na caixa");
 
     caixa.append(topo, lista, rodape, dica);
     document.body.append(caixa);
@@ -2360,8 +2375,8 @@ function caixaRespostas() {
     respostas.forEach((r, i) => {
         const bt = el("button", "pm-rap-chip");
         bt.append(el("span", "pm-rap-chip-txt", rotuloResposta(r)));
-        if (settings.store.atalhosRespostas) bt.append(el("span", "pm-rap-chip-n", String(i + 1)));
-        bt.title = `${textoLegivel(r.texto)}\n\nClique: enviar no canal aberto · Botão direito: pôr na caixa${settings.store.atalhosRespostas ? ` · Ou digite ${i + 1} e Enter na fila` : ""}`;
+        if (settings.store.atalhosRespostas) bt.append(el("span", "pm-rap-chip-n", comandoDe(r, i)));
+        bt.title = `${textoLegivel(r.texto)}\n\nClique: enviar no canal aberto · Botão direito: pôr na caixa${settings.store.atalhosRespostas ? ` · Ou digite ${comandoDe(r, i)} e Enter na fila` : ""}`;
         bt.onclick = async () => {
             bt.classList.remove("pm-ok", "pm-erro");
             const ok = await enviarResposta(r);
@@ -2608,6 +2623,8 @@ const CSS = `
 .pm-rap-input { width: 100%; box-sizing: border-box; background: #1e1f22; color: #fff; border: 1px solid #3f4147; border-radius: 8px;
   padding: 6px 8px; font-size: 12px; outline: none; font-family: inherit; }
 .pm-rap-input:focus { border-color: #5865f2; }
+.pm-rap-form-erro { color: #f97583; font-size: 11px; }
+.pm-rap-form-erro:empty { display: none; }
 .pm-rap-area { min-height: 58px; resize: vertical; }
 .pm-rap-form-bts { display: flex; justify-content: flex-end; gap: 6px; }
 .pm-rap-salvar, .pm-rap-cancelar { border-radius: 7px; padding: 4px 11px; font-size: 12px; font-weight: 700; cursor: pointer; }
@@ -2698,7 +2715,7 @@ export default definePlugin({
     enabledByDefault: true,
     settings,
 
-    onBeforeMessageSend: seguro("resposta pelo número", trocarNumero),
+    onBeforeMessageSend: seguro("comando da resposta", trocarComando),
 
     // botão direito no jogador (nome, avatar ou perfil) -> Marcar como golpe
     contextMenus: {
