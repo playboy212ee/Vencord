@@ -20,9 +20,10 @@ import { NavContextMenuPatchCallback } from "@api/ContextMenu";
 import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
 import { insertTextIntoChatInputBox, sendMessage } from "@utils/discord";
-import definePlugin, { IconComponent, OptionType } from "@utils/types";
+import definePlugin, { IconComponent, OptionType, PluginNative } from "@utils/types";
+import { abrirCarteira, type Ambiente, CARTEIRA_CSS, confirmarPix, dinheiro, ErroApi, FINAIS, type Pagamento } from "./carteiraJanela";
 import { abrirJanelaQr, type Chave, fecharQr, lerValor, QR_CSS, reais } from "./qrJanela";
-import { ChannelStore, GuildMemberStore, GuildStore, Menu, NavigationRouter, React, SelectedChannelStore, SelectedGuildStore, UserStore } from "@webpack/common";
+import { ChannelStore, DraftType, GuildMemberStore, GuildStore, Menu, NavigationRouter, React, SelectedChannelStore, SelectedGuildStore, UploadHandler, UserStore } from "@webpack/common";
 
 const TAG = "[PainelMediador]";
 const STORE_KEY = "PainelMediador_analises";
@@ -32,6 +33,7 @@ const GOLPE_KEY = "PainelMediador_golpistas";
 const RAPIDAS_KEY = "PainelMediador_respostas";
 const HIST_KEY = "PainelMediador_historico";
 const LIDOS_KEY = "PainelMediador_avisosLidos";
+const PIX_KEY = "PainelMediador_pixCarteira";
 const POS_KEY = "PainelMediador_posicao";
 const RAPIDAS_PADRAO: { nome?: string; texto: string; }[] = [];
 const RAPIDAS_FIXO_KEY = "PainelMediador_respostasFixas";
@@ -334,7 +336,7 @@ interface Fila {
     timer?: { inicio: number; autor: string; parado?: number; motivo?: string; liberado?: number; };
     vencedor?: { ids: string[]; nome?: string; em: number; };   // "Vencedor definido!" do bot
     rvPor?: string;                                  // quem pediu o RV que vale
-    pago?: { em: number; valor?: number; };          // você marcou como pago
+    pago?: { em: number; valor?: number; pix?: string; saindo?: boolean; timer?: boolean; };          // você marcou como pago
     ultima?: number;                                 // última mensagem no canal
     bug?: number;                                    // "bugou", "sala bugada"...
     cancelar?: number;                               // pedido de cancelar
@@ -570,6 +572,12 @@ function abrirQr(chave: Chave, nome: string, valorFila: number | undefined, cana
         tamanho: settings.store.tamanhoQr,
         pago: () => channelId ? filas[channelId]?.pago : undefined,
         marcarPago: channelId ? (v?: number) => marcarPago(channelId, v) : undefined,
+        pagarCarteira: channelId ? (v: number) => {
+            fecharQr();
+            confirmarPix(ambiente, "PAGAR", { canal: channelId, nome: canalNome }, [{
+                jogadorNome: nome || "Jogador", chave: chave.valor!, chaveTipo: chave.tipo, valorCents: Math.round(v * 100)
+            }]).catch(e => log("erro na carteira", e));
+        } : undefined,
         log
     });
 }
@@ -972,12 +980,13 @@ function limparFlag(channelId: string, k: string) {
     if (k === "alerta") f.resp = Date.now();
     if (k === "golpe") f.golpeOculto = true;
     if (k === "timer" && f.timer) f.timer.parado = Date.now();
-    if (k === "pago") { desfazerPago(channelId); return; }
+    // Pix da carteira é pagamento de verdade: não dá para "desfazer" no clique
+    if (k === "pago") { if (!f.pago?.pix) desfazerPago(channelId); return; }
     salvarFilas(); agendarMarcacao();
 }
 
 /* ================= pago + histórico (resumo do dia) ================= */
-interface Pago { channelId: string; canal: string; valor?: number; em: number; }
+interface Pago { channelId: string; canal: string; valor?: number; em: number; pix?: string; }
 interface Decisao { canal: string; status: Status; em: number; }
 let historico: { pagos: Pago[]; decisoes: Decisao[]; } = { pagos: [], decisoes: [] };
 
@@ -995,14 +1004,14 @@ function valorNumDoCanal(nome: string): number | undefined {
 }
 
 /** marca a fila como paga; false se já estava */
-function marcarPago(channelId: string, valor?: number): boolean {
+function marcarPago(channelId: string, valor?: number, pix?: string, saindo = false): boolean {
     const canal: any = ChannelStore.getChannel(channelId);
     const f: Fila = filas[channelId] ??= { hist: {}, nome: canal?.name };
     if (f.pago) return false;
     const v = valor ?? valorNumDoCanal(canal?.name ?? f.nome ?? "");
-    f.pago = { em: Date.now(), valor: v };
-    if (f.timer && !f.timer.parado) f.timer.parado = Date.now();
-    historico.pagos.push({ channelId, canal: canal?.name ?? f.nome ?? channelId, valor: v, em: Date.now() });
+    f.pago = { em: Date.now(), valor: v, pix, saindo };
+    if (f.timer && !f.timer.parado) { f.timer.parado = Date.now(); f.pago.timer = true; }
+    historico.pagos.push({ channelId, canal: canal?.name ?? f.nome ?? channelId, valor: v, em: f.pago.em, pix });
     log(`#${canal?.name}: marcado como pago${v ? ` (R$ ${reais(v)})` : ""}`);
     salvarHistorico(); salvarFilas(); atualizar();
     return true;
@@ -1011,11 +1020,114 @@ function marcarPago(channelId: string, valor?: number): boolean {
 function desfazerPago(channelId: string) {
     const f = filas[channelId];
     if (!f?.pago) return;
-    const em = f.pago.em;
+    const { em } = f.pago;
+    // o prazo volta a valer: a fila ainda precisa ser paga
+    if (f.pago.timer && f.timer) delete f.timer.parado;
     delete f.pago;
     historico.pagos = historico.pagos.filter(p => !(p.channelId === channelId && p.em === em));
     log(`#${f.nome}: pagamento desfeito`);
     salvarHistorico(); salvarFilas(); atualizar();
+}
+
+/* ================= carteira ================= */
+const SERVIDOR_CARTEIRA = "1558610788317536277"; // Vegas Sistemas: onde se usa o /conectar
+const Native = VencordNative.pluginHelpers.PainelMediador as PluginNative<typeof import("./native")>;
+const minhaConta = () => UserStore.getCurrentUser()?.id ?? "";
+
+/** Pix da carteira que ainda não terminaram, ou que terminaram e você ainda não viu */
+interface PixCarteira { conta: string; canal: string; nome: string; jogador: string; valorCents: number; reembolso: boolean; inicio: number; fim?: string; fimEm?: number; }
+let pixCarteira: Record<string, PixCarteira> = {};
+const salvarPix = () => DataStore.set(PIX_KEY, pixCarteira).catch(e => log("erro ao salvar Pix da carteira", e));
+
+const ambiente: Ambiente = {
+    async api(metodo, caminho, corpo) {
+        if (!Native?.carteiraApi) throw new ErroApi("REINICIAR", "Feche o Discord pelo ícone perto do relógio e abra de novo para usar a carteira.");
+        const r = await Native.carteiraApi(minhaConta(), metodo, caminho, corpo);
+        if (r.status === 0) throw new ErroApi("SEM_RESPOSTA", "Sem resposta do servidor da carteira. Confira a internet e tente de novo.");
+        if (r.status >= 400) throw new ErroApi(r.json?.erro?.code ?? `HTTP_${r.status}`, r.json?.erro?.mensagem ?? `O servidor da carteira respondeu ${r.status}.`);
+        return r.json;
+    },
+    async ligada() {
+        if (!Native?.carteiraLigada) throw new ErroApi("REINICIAR", "Feche o Discord pelo ícone perto do relógio e abra de novo para usar a carteira.");
+        return Native.carteiraLigada(minhaConta());
+    },
+    async pedirCodigo() {
+        const r = await Native.carteiraPedirCodigo(minhaConta());
+        if (r.status !== 200) throw new ErroApi("CODIGO", r.json?.erro?.mensagem ?? "Não deu para gerar o código. Tente de novo.");
+        return r.json;
+    },
+    conferirCodigo: () => Native.carteiraConferirCodigo(minhaConta()),
+    sair: () => Native.carteiraSair(minhaConta()),
+    abrirServidor: () => NavigationRouter.transitionTo(`/channels/${SERVIDOR_CARTEIRA}`),
+    mandarComprovante(arquivo, canalId) {
+        const canal: any = ChannelStore.getChannel(canalId ?? "") ?? ChannelStore.getChannel(SelectedChannelStore.getChannelId());
+        if (!canal) return;
+        document.querySelectorAll(".pmc-fundo").forEach(e => e.remove());
+        if (SelectedChannelStore.getChannelId() !== canal.id) irPara(canal.guild_id, canal.id);
+        // só anexa na caixa de mensagem; quem envia é você
+        setTimeout(() => UploadHandler.promptToUpload([arquivo], canal, DraftType.ChannelMessage), 500);
+    },
+    aoAceitar: p => registrarPix(p),
+    log
+};
+
+function registrarPix(p: Pagamento) {
+    const reembolso = p.tipo === "REEMBOLSO";
+    const terminou = p.status === "PAGO";
+    if (!terminou && !pixCarteira[p.id]) {
+        pixCarteira[p.id] = {
+            conta: minhaConta(), canal: p.fila_canal ?? "", nome: p.fila_nome ?? "", jogador: p.jogador_nome,
+            valorCents: p.valor_cents, reembolso, inicio: Date.now()
+        };
+        salvarPix();
+    }
+    if (p.fila_canal && !reembolso) marcarPago(p.fila_canal, p.valor_cents / 100, p.id, !terminou);
+}
+
+/** resultado final de um Pix: confirma ou desfaz o "pago" da fila, mesmo horas depois */
+function terminarPix(id: string, status: string) {
+    const x = pixCarteira[id];
+    if (!x || x.fim) return;
+    const f = filas[x.canal];
+    if (status === "PAGO") {
+        if (f?.pago?.pix === id) { f.pago.saindo = false; salvarFilas(); }
+        // rápido: você viu na hora, não precisa de aviso
+        if (Date.now() - x.inicio < 90_000) delete pixCarteira[id]; else Object.assign(x, { fim: status, fimEm: Date.now() });
+    } else {
+        if (f?.pago?.pix === id) desfazerPago(x.canal);
+        historico.pagos = historico.pagos.filter(p => p.pix !== id);
+        salvarHistorico();
+        Object.assign(x, { fim: status, fimEm: Date.now() });
+    }
+    log(`Pix da carteira ${id.slice(0, 8)}: ${status}`);
+    salvarPix(); atualizar();
+}
+
+let conferidorPix: ReturnType<typeof setInterval> | null = null;
+let conferindoPix = false;
+async function conferirPix() {
+    if (conferindoPix) return;
+    conferindoPix = true;
+    try {
+        for (const [id, x] of Object.entries(pixCarteira)) {
+            if (x.fim || x.conta !== minhaConta()) continue;
+            const p: Pagamento | null = await ambiente.api("GET", `/api/pagamentos/${id}`).catch(() => null);
+            if (p && FINAIS.includes(p.status)) terminarPix(id, p.status);
+        }
+    } finally { conferindoPix = false; }
+}
+
+/** carteira com a fila aberta já preenchida (para o reembolso) */
+function abrirMinhaCarteira() {
+    const canal: any = ChannelStore.getChannel(SelectedChannelStore.getChannelId());
+    const fila = canal && ehFila(canal) ? { canal: canal.id, nome: canal.name } : null;
+    const jogadores = fila ? Object.entries(filas[canal.id]?.hist ?? {}).filter(([, h]) => h.chaveTxt).slice(0, 2).map(([uid, h]) => {
+        const [tipo, ...resto] = h.chaveTxt!.split(": ");
+        const u: any = UserStore.getUser(uid);
+        return { jogadorId: uid, jogadorNome: u?.globalName ?? u?.username ?? "Jogador", chave: resto.join(": "), chaveTipo: tipo };
+    }) : [];
+    const valor = fila ? valorNumDoCanal(fila.nome) : undefined;
+    abrirCarteira(ambiente, { fila, jogadores, valorCents: valor && Math.round(valor * 100) }).catch(e => log("erro na carteira", e));
 }
 
 interface Etiqueta { k: string; txt: string; cls: string; dica?: string; }
@@ -1045,7 +1157,7 @@ function etiquetasDoCanal(id: string): Etiqueta[] {
 
         if (f.pago) {
             if (s.tagPago) out.push({
-                k: "pago", txt: "PAGO ✓", cls: "pm-tag-pago",
+                k: "pago", txt: f.pago.saindo ? "PIX SAINDO" : "PAGO ✓", cls: "pm-tag-pago",
                 dica: `Marcado como pago às ${hora(f.pago.em)}${f.pago.valor ? ` (R$ ${reais(f.pago.valor)})` : ""} · botão direito desfaz`
             });
         } else if (f.timer && !f.timer.parado && s.tagPagar) {
@@ -1182,17 +1294,19 @@ const verificarCanais = seguro("verificarCanais", () => {
 });
 
 /* ================= avisos na direita ================= */
-type TipoAviso = "pagar" | "analise" | "bug" | "cancelar" | "inativa" | "golpe";
+type TipoAviso = "pix" | "pagar" | "analise" | "bug" | "cancelar" | "inativa" | "golpe";
 interface Aviso {
     id: string; tipo: TipoAviso; channelId: string; guildId?: string; titulo: string; texto: string; desde: number; link?: string;
     servidor?: string; nomeCompleto?: string;
 }
 
 const AVISO_TITULO: Record<TipoAviso, string> = {
+    pix: "Carteira",
     pagar: "Fila para pagar", analise: "Análise parada", bug: "Sala bugada",
     cancelar: "Pedido de cancelar", inativa: "Fila inativa", golpe: "Pessoa suspeita"
 };
 const AVISO_COR: Record<TipoAviso, string> = {
+    pix: "#8b5cf6",
     pagar: "#23a55a", analise: "#f0b232", bug: "#e67e22", cancelar: "#c03537", inativa: "#949ba4", golpe: "#f23f43"
 };
 
@@ -1201,6 +1315,7 @@ let lidos: Record<string, number> = {};
 let sigAvisos = "";
 
 function marcarLido(a: Aviso) {
+    if (a.tipo === "pix") { delete pixCarteira[a.id.slice(4)]; salvarPix(); sigAvisos = ""; desenharPainel(); return; }
     lidos[a.id] = a.desde;
     // limpa lidos de canais que não existem mais
     for (const k of Object.keys(lidos)) if (!ChannelStore.getChannel(k.split(":")[1])) delete lidos[k];
@@ -1253,6 +1368,15 @@ function calcularAvisos(): Aviso[] {
         // e só fila de verdade (o bot da fila mandou coisa nela), não canal com nome parecido
         if (s.avisoInativa && f.bot && f.ultima && !f.pago && parada > (s.tempoInativa || 10) * 60_000 && parada < 3 * 3_600_000)
             add({ ...base, tipo: "inativa", desde: f.ultima, texto: `Sem mensagem há ${minDesde(f.ultima)} min` });
+    }
+
+    for (const [id, x] of Object.entries(pixCarteira)) {
+        if (!x.fim || x.conta !== minhaConta()) continue;
+        out.push({
+            id: `pix:${id}`, tipo: "pix", channelId: x.canal, guildId: (ChannelStore.getChannel(x.canal) as any)?.guild_id, desde: x.fimEm ?? x.inicio,
+            titulo: `${dinheiro(x.valorCents)} · ${x.jogador}`,
+            texto: x.fim === "PAGO" ? "Pix concluído" : x.fim === "DEVOLVIDO" ? "Devolvido: o valor voltou" : "Não saiu: o valor voltou, pague de novo"
+        });
     }
 
     if (s.avisoAnalise) {
@@ -1616,7 +1740,10 @@ const desenharPainel = seguro("desenharPainel", () => {
     resumoBt.title = "Resumo do dia (Ctrl+Alt+R)";
     resumoBt.onclick = ev => { ev.stopPropagation(); abrirResumo(); };
     const dir = el("span", "pm-dir");
-    dir.append(resumoBt, logBt, el("span", "pm-cont", String(ord.length)));
+    const cartBt = el("span", "pm-logbt", "carteira");
+    cartBt.title = "Saldo, depósito, Pix e reembolso";
+    cartBt.onclick = ev => { ev.stopPropagation(); abrirMinhaCarteira(); };
+    dir.append(cartBt, resumoBt, logBt, el("span", "pm-cont", String(ord.length)));
     topo.append(el("span", undefined, "● Análises"), dir);
     topo.onclick = () => caixa.classList.toggle("pm-min");
     caixa.append(topo);
@@ -1964,8 +2091,16 @@ const IconeRapidas: IconComponent = ({ height = 20, width = 20, className }) =>
 function botaoRapidasNaBarra() {
     const barras = document.querySelectorAll<HTMLElement>('form [class*="channelTextArea"] [class*="buttons_"]');
     for (const barra of barras) {
+        if (!barra.querySelector(".pm-cart-bt")) {
+            const c = el("button", "pm-rap-bt pm-cart-bt", "💼");
+            c.type = "button";
+            c.title = "Carteira do Mediador";
+            c.setAttribute("aria-label", "Carteira do Mediador");
+            c.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); abrirMinhaCarteira(); };
+            barra.prepend(c);
+        }
         const temApi = barra.querySelector('[aria-label="Respostas rápidas"]:not(.pm-rap-bt)');
-        const nosso = barra.querySelector(".pm-rap-bt");
+        const nosso = barra.querySelector(".pm-rap-bt:not(.pm-cart-bt)");
         if (!settings.store.respostasRapidas || temApi) { nosso?.remove(); continue; }
         if (nosso) continue;
         const bt = el("button", "pm-rap-bt");
@@ -2307,6 +2442,7 @@ export default definePlugin({
             }), 3000);
             filas = (await DataStore.get<Record<string, Fila>>(FILA_KEY)) ?? {};
             golpistas = (await DataStore.get<typeof golpistas>(GOLPE_KEY)) ?? {};
+            pixCarteira = (await DataStore.get<typeof pixCarteira>(PIX_KEY)) ?? {};
             historico = (await DataStore.get<typeof historico>(HIST_KEY)) ?? { pagos: [], decisoes: [] };
             lidos = (await DataStore.get<Record<string, number>>(LIDOS_KEY)) ?? {};
             // versões antigas guardavam só o texto (string)
@@ -2319,7 +2455,7 @@ export default definePlugin({
         } catch (e) { log("erro ao carregar", e); }
 
         estilo = el("style");
-        estilo.textContent = CSS + QR_CSS;
+        estilo.textContent = CSS + QR_CSS + CARTEIRA_CSS;
         document.head.append(estilo);
         estiloCores = el("style");
         document.head.append(estiloCores);
@@ -2338,6 +2474,7 @@ export default definePlugin({
 
         verificador = setInterval(verificarCanais, 60_000);
         setTimeout(verificarCanais, 5000);
+        conferidorPix = setInterval(() => { if (Object.keys(pixCarteira).length) conferirPix().catch(e => log("erro ao conferir Pix", e)); }, 20_000);
         // contagem do prazo: atualiza as etiquetas a cada segundo enquanto tiver prazo rodando
         // a cada segundo: contagem do prazo e o "!" de fila sem resposta
         relogio = setInterval(seguro("relógio", () => {
@@ -2359,6 +2496,8 @@ export default definePlugin({
         document.removeEventListener("keydown", atalhoRespostas, true);
         estiloCores?.remove();
         estiloCores = null;
+        if (conferidorPix) clearInterval(conferidorPix);
+        document.querySelectorAll(".pmc-fundo").forEach(e => e.remove());
         if (verificador) clearInterval(verificador);
         if (relogio) clearInterval(relogio);
         verificador = relogio = null;

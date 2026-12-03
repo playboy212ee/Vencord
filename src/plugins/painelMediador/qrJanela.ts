@@ -17,6 +17,7 @@ export interface OpcoesQr {
     tamanho?: number;             // px do QR
     pago?: () => { em: number; valor?: number; } | undefined;
     marcarPago?: (valor?: number) => boolean;   // ausente = sem botão
+    pagarCarteira?: (valor: number) => void;    // abre a confirmação do Pix pela carteira
     log?: (msg: string) => void;
 }
 
@@ -211,11 +212,18 @@ export function abrirJanelaQr(o: OpcoesQr) {
     copiar.onclick = copiarCodigo;
 
     /* pago */
+    const carteiraBt = el("button", "pmq-carteira", "Pagar com a carteira");
+    carteiraBt.onclick = () => {
+        // pega o que está escrito agora, mesmo que o QR ainda não tenha atualizado
+        valor = lerValor(input.value);
+        if (valor) o.pagarCarteira!(valor); else input.focus();
+    };
     const pagoBt = el("button", "pmq-pago");
     const desenharPago = () => {
         const pg = o.pago?.();
         pagoBt.style.display = o.marcarPago ? "" : "none";
-        pagoBt.textContent = pg ? `✓ Pago às ${hora(pg.em)}` : "Marcar como pago";
+        carteiraBt.style.display = o.pagarCarteira && !pg ? "" : "none";
+        pagoBt.textContent = pg ? `✓ Pago às ${hora(pg.em)}` : "Já paguei pelo banco";
         pagoBt.disabled = !!pg;
         jaPago.textContent = pg ? `Essa fila já foi marcada como paga às ${hora(pg.em)}${pg.valor ? ` · R$ ${reais(pg.valor)}` : ""}` : "";
         jaPago.style.display = pg ? "" : "none";
@@ -260,7 +268,7 @@ export function abrirJanelaQr(o: OpcoesQr) {
         else if (ev.key === "Enter" && ev.target === fundo) copiarCodigo();
     };
 
-    card.append(topo, jaPago, caixaValor, chips, palco, legenda, receb, copiar, pagoBt, rodape);
+    card.append(topo, jaPago, caixaValor, chips, palco, legenda, receb, carteiraBt, copiar, pagoBt, rodape);
     fundo.append(card);
     document.body.append(fundo);
     popupQr = fundo;
@@ -366,6 +374,9 @@ export const QR_CSS = `
 .pmq-copiar.pmq-ok { background: linear-gradient(180deg, #45d98a, #1f9c55); color: #fff; box-shadow: 0 8px 22px rgb(35 165 90 / .4); }
 .pmq-copiar.pmq-ok::after { display: none; }
 
+.pmq-carteira { width: 100%; margin-top: 12px; padding: 13px; border: 0; border-radius: 14px; cursor: pointer; font-size: 14px; font-weight: 800; font-family: inherit;
+  background: #7c3aed; color: #fff; }
+.pmq-carteira:hover { background: #8b4df5; }
 .pmq-pago { width: 100%; margin-top: 8px; padding: 10px; border-radius: 14px; cursor: pointer; font-size: 13px; font-weight: 800; font-family: inherit;
   background: rgb(35 165 90 / .08); color: #45d98a; border: 1px solid rgb(69 217 138 / .45); transition: background .15s; }
 .pmq-pago:hover:not(:disabled) { background: rgb(35 165 90 / .18); }

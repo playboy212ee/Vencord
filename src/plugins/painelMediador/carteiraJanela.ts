@@ -1,0 +1,471 @@
+/*
+ * PainelMediador — janelas da carteira (saldo, depósito, Pix, reembolso, comprovante).
+ * Sem nada do Vencord, para dar para testar sozinha no navegador. Todo texto que vem de fora entra por textContent.
+ */
+
+// @ts-ignore
+import qrcode from "./qrcode.js";
+
+export class ErroApi extends Error {
+    constructor(public code: string, message: string) { super(message); }
+}
+
+export interface Ambiente {
+    api(metodo: "GET" | "POST", caminho: string, corpo?: any): Promise<any>; // lança ErroApi
+    ligada(): Promise<boolean>;
+    pedirCodigo(): Promise<{ codigo: string; }>;
+    conferirCodigo(): Promise<string>;
+    sair(): Promise<void>;
+    abrirServidor(): void;                                  // servidor onde se usa o /conectar
+    mandarComprovante?(arquivo: File, canal: string | null): void;
+    aoAceitar?(p: Pagamento): void;                         // Pix aceito pela carteira (pode ainda estar saindo)
+    log(msg: string, e?: unknown): void;
+}
+
+export interface Pagamento {
+    id: string; tipo: string; fila_canal: string | null; fila_nome: string | null; jogador_nome: string;
+    chave: string; chave_tipo: string; valor_cents: number; taxa_cents: number; status: string; motivo: string | null;
+    e2e: string | null; comprovante: any; repetido_por: string | null; criado: string; finalizado: string | null; batch_id: string | null;
+}
+
+export interface Fila { canal: string; nome: string; }
+export interface Destino { jogadorId?: string; jogadorNome: string; chave: string; chaveTipo?: string; valorCents: number; }
+
+export const FINAIS = ["PAGO", "FALHOU", "CANCELADO", "DEVOLVIDO"];
+const STATUS: Record<string, string> = {
+    ENVIANDO: "Enviando", PENDENTE: "Saindo", PROCESSANDO: "Saindo", ENVIADO: "Saindo", REVISAR: "Em revisão",
+    PAGO: "Pago", FALHOU: "Não saiu", CANCELADO: "Cancelado", DEVOLVIDO: "Devolvido"
+};
+const MOTIVOS: Record<string, string> = {
+    PIX_KEY_NOT_FOUND: "chave Pix não existe", INVALID_PIX_KEY: "chave Pix inválida", PIX_RESULT_PENDING: "o banco ainda está confirmando",
+    INSUFFICIENT_AVAILABLE_BALANCE: "falta saldo na conta que paga; avise o administrador", RECIPIENT_DOCUMENT_REQUIRED: "o banco pediu o CPF do dono da chave",
+    SCOPE_REQUIRED: "a conta que paga está sem permissão; avise o administrador"
+};
+
+export const dinheiro = (c: number) => `${c < 0 ? "−" : ""}R$ ${(Math.abs(c) / 100).toFixed(2).replace(".", ",").replace(/\B(?=(\d{3})+(?!\d))/g, ".")}`;
+const quando = (t: string) => new Date(t).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+function faz(t: string) {
+    const min = Math.max(0, Math.floor((Date.now() - new Date(t).getTime()) / 60_000));
+    return min < 60 ? `${min} min` : min < 2880 ? `${Math.floor(min / 60)} h` : `${Math.floor(min / 1440)} dias`;
+}
+export function lerCentavos(s: string): number {
+    let t = s.replace(/[^\d,.]/g, "");
+    if (t.includes(",")) t = t.replace(/\./g, "").replace(",", ".");
+    const v = Math.round(parseFloat(t) * 100);
+    return Number.isFinite(v) && v > 0 ? v : 0;
+}
+function esconder(p: { chave: string; chave_tipo?: string; }) {
+    const { chave } = p;
+    if (chave.includes("@")) { const [u, d] = chave.split("@"); return `${u.slice(0, 2)}•••@${d}`; }
+    return chave.length > 8 ? `${chave.slice(0, 3)}•••${chave.slice(-4)}` : chave;
+}
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", ...filhos: (Node | string | null | undefined | false)[]) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    e.append(...filhos.filter((f): f is Node | string => !!f));
+    return e;
+}
+function botao(txt: string, cls: string, fn: (b: HTMLButtonElement) => unknown) {
+    const b = el("button", `pmc-bt ${cls}`, txt);
+    b.type = "button";
+    b.onclick = () => fn(b);
+    return b;
+}
+/** roda uma ação com o botão travado (clique duplo não manda duas vezes) */
+async function ocupado(b: HTMLButtonElement, txt: string, fn: () => Promise<void>) {
+    const antes = b.textContent;
+    b.disabled = true;
+    b.textContent = txt;
+    try { await fn(); } finally { b.disabled = false; b.textContent = antes; }
+}
+const msgErro = (e: any) => e instanceof ErroApi ? e.message : "Algo deu errado. Tente de novo.";
+
+function janela(cls: string) {
+    const fundo = el("div", "pmc-fundo");
+    fundo.tabIndex = -1;
+    const card = el("div", `pmc-card ${cls}`);
+    card.setAttribute("role", "dialog");
+    fundo.append(card);
+    const fechar = () => fundo.remove();
+    fundo.onmousedown = ev => { if (ev.target === fundo) fechar(); };
+    fundo.onkeydown = ev => { ev.stopPropagation(); if (ev.key === "Escape") fechar(); };
+    document.body.append(fundo);
+    fundo.focus();
+    return { card, fechar, aberta: () => fundo.isConnected };
+}
+function cabecalho(titulo: string, sub: string, fechar: () => void) {
+    const x = botao("✕", "pmc-x", fechar);
+    x.setAttribute("aria-label", "Fechar");
+    return el("div", "pmc-topo", el("div", "", el("div", "pmc-tit", titulo), sub && el("div", "pmc-sub", sub)), x);
+}
+
+/* ================= comprovante em imagem ================= */
+export function dadosComprovante(p: Pagamento): [string, string][] {
+    const c = p.comprovante ?? {};
+    const receb = c.pixReceipt?.receiver ?? c.detalhes?.recipient ?? c.beneficiario ?? {};
+    const linhas: [string, string | null | undefined][] = [
+        ["Para", receb.name ?? receb.nome ?? p.jogador_nome],
+        ["CPF/CNPJ", receb.documentMasked ?? receb.documento],
+        ["Banco", receb.institution ?? receb.banco],
+        ["Chave", esconder(p)],
+        ["Data", quando(c.liquidado ?? p.finalizado ?? p.criado)],
+        ["Fila", p.fila_nome],
+        ["Código do Pix", p.e2e]
+    ];
+    return linhas.filter((l): l is [string, string] => !!l[1]);
+}
+
+export async function gerarComprovante(p: Pagamento): Promise<File> {
+    const linhas = dadosComprovante(p);
+    const W = 720, H = 300 + linhas.length * 74;
+    const cv = document.createElement("canvas");
+    cv.width = W; cv.height = H;
+    const g = cv.getContext("2d")!;
+    const fonte = (peso: number, px: number) => { g.font = `${peso} ${px}px "gg sans", "Segoe UI", sans-serif`; };
+    g.fillStyle = "#15131c"; g.fillRect(0, 0, W, H);
+    g.fillStyle = "#8b5cf6"; g.fillRect(0, 0, W, 10);
+    g.textBaseline = "alphabetic";
+    g.fillStyle = "#b9b4c7"; fonte(600, 24); g.fillText("Comprovante de Pix", 48, 76);
+    g.fillStyle = "#ffffff"; fonte(800, 72); g.fillText(dinheiro(p.valor_cents), 48, 160);
+    g.fillStyle = "#4ade80"; fonte(700, 26); g.fillText(p.tipo === "REEMBOLSO" ? "Reembolso pago" : "Pago", 48, 204);
+    linhas.forEach(([rot, val], i) => {
+        const y = 262 + i * 74;
+        g.fillStyle = "#2a2635"; g.fillRect(48, y - 24, W - 96, 1);
+        g.fillStyle = "#8f899f"; fonte(500, 20); g.fillText(rot, 48, y + 6);
+        g.fillStyle = "#f4f2f8"; fonte(600, 26);
+        let t = val;
+        while (g.measureText(t).width > W - 96 && t.length > 4) t = t.slice(0, -2) + "…";
+        g.fillText(t, 48, y + 36);
+    });
+    const blob = await new Promise<Blob>((ok, falha) => cv.toBlob(b => b ? ok(b) : falha(new Error("imagem")), "image/png"));
+    return new File([blob], `comprovante-${p.id.slice(0, 8)}.png`, { type: "image/png" });
+}
+
+function botoesComprovante(amb: Ambiente, p: Pagamento) {
+    const linha = el("div", "pmc-linha");
+    linha.append(botao("Copiar comprovante", "pmc-sec", b => ocupado(b, "Gerando…", async () => {
+        try {
+            const arq = await gerarComprovante(p);
+            await navigator.clipboard.write([new ClipboardItem({ "image/png": arq })]);
+            setTimeout(() => { b.textContent = "Copiado ✓"; setTimeout(() => { b.textContent = "Copiar comprovante"; }, 1500); });
+        } catch (e) { amb.log("erro ao copiar comprovante", e); setTimeout(() => { b.textContent = "Não deu para copiar"; }); }
+    })));
+    if (amb.mandarComprovante) linha.append(botao("Pôr na fila", "pmc-sec", b => ocupado(b, "Gerando…", async () => {
+        try { amb.mandarComprovante!(await gerarComprovante(p), p.fila_canal); } catch (e) { amb.log("erro no comprovante", e); }
+    })));
+    return linha;
+}
+
+/* ================= conectar ================= */
+function telaConectar(amb: Ambiente, aberta: () => boolean, pronto: () => void) {
+    const corpo = el("div", "pmc-conectar");
+    const erro = el("div", "pmc-erro");
+    const bt = botao("Conectar minha carteira", "pmc-pri", b => ocupado(b, "Gerando código…", async () => {
+        erro.textContent = "";
+        try {
+            const { codigo } = await amb.pedirCodigo();
+            const cod = `${codigo.slice(0, 3)}-${codigo.slice(3)}`;
+            const estado = el("div", "pmc-sub", "Esperando você confirmar no Discord…");
+            corpo.replaceChildren(
+                el("p", "", "No servidor Vegas Sistemas, digite este comando:"),
+                el("div", "pmc-codigo", `/conectar ${cod}`),
+                el("div", "pmc-linha", botao("Copiar código", "pmc-sec", c => { navigator.clipboard.writeText(cod); c.textContent = "Copiado ✓"; }),
+                    botao("Abrir o servidor", "pmc-sec", () => amb.abrirServidor())),
+                estado
+            );
+            while (aberta()) {
+                await new Promise(r => setTimeout(r, 3000));
+                const s = await amb.conferirCodigo();
+                if (s === "ligado") return pronto();
+                if (s !== "aguardando") { corpo.replaceChildren(el("p", "", "O código venceu."), bt); return; }
+            }
+        } catch (e) { erro.textContent = msgErro(e); }
+    }));
+    corpo.append(el("p", "", "A carteira é ligada à sua conta do Discord: o mesmo saldo em qualquer computador."), bt, erro);
+    return corpo;
+}
+
+/* ================= pagar ================= */
+/** confirmação + envio + acompanhamento; "itens" com mais de um = reembolso da fila */
+export async function confirmarPix(amb: Ambiente, tipo: "PAGAR" | "REEMBOLSO", fila: Fila | null, itens: Destino[]) {
+    const j = janela("pmc-pequena");
+    const corpo = el("div");
+    j.card.append(cabecalho(tipo === "PAGAR" ? "Pagar com a carteira" : "Reembolsar a fila", fila?.nome ?? "", j.fechar), corpo);
+
+    const mostrar = async () => {
+        corpo.replaceChildren(el("div", "pmc-sub", "Carregando o saldo…"));
+        if (!await amb.ligada()) { corpo.replaceChildren(telaConectar(amb, j.aberta, mostrar)); return; }
+        let me: any;
+        try { me = await amb.api("GET", "/api/me"); } catch (e) {
+            corpo.replaceChildren(el("div", "pmc-erro", msgErro(e)), botao("Tentar de novo", "pmc-sec", mostrar));
+            return;
+        }
+        const total = itens.reduce((s, i) => s + i.valorCents + me.taxaPixCents, 0);
+        const falta = total - me.saldoCents;
+        const erro = el("div", "pmc-erro");
+        const enviar = async (b: HTMLButtonElement, forcar: boolean) => ocupado(b, "Enviando…", async () => {
+            erro.replaceChildren();
+            try {
+                const r: Pagamento[] = await amb.api("POST", tipo === "PAGAR" ? "/api/pix" : "/api/reembolso",
+                    tipo === "PAGAR" ? { fila, item: itens[0], forcar } : { fila, itens, forcar });
+                acompanhar(r);
+            } catch (e: any) {
+                if (e?.code === "SEM_RESPOSTA") {
+                    // não dá para saber se chegou; repetir é seguro (o servidor reconhece o mesmo pedido)
+                    erro.replaceChildren("Sem resposta do servidor. Toque em Confirmar de novo: se o Pix já tiver saído, ele não sai duas vezes.");
+                } else {
+                    erro.replaceChildren(msgErro(e));
+                    if (e?.code === "FILA_JA_PAGA" || e?.code === "REPETIDO") erro.append(botao("Pagar mesmo assim", "pmc-perigo", x => enviar(x, true)));
+                }
+            }
+        });
+        corpo.replaceChildren(
+            ...itens.map(i => el("div", "pmc-destino", el("div", "", el("b", "", i.jogadorNome), el("div", "pmc-sub", `${i.chaveTipo ?? "chave"} ${i.chave}`)), el("b", "pmc-num", dinheiro(i.valorCents)))),
+            el("dl", "pmc-conta",
+                el("dt", "", "Taxa"), el("dd", "", dinheiro(me.taxaPixCents * itens.length)),
+                el("dt", "", "Sai da carteira"), el("dd", "", dinheiro(total)),
+                el("dt", "", "Saldo depois"), el("dd", falta > 0 ? "pmc-ruim" : "", dinheiro(me.saldoCents - total))),
+            erro,
+            falta > 0
+                ? el("div", "pmc-linha", el("div", "pmc-erro", `Faltam ${dinheiro(falta)}.`), botao("Depositar", "pmc-pri", () => { j.fechar(); abrirCarteira(amb); }))
+                : el("div", "pmc-linha", botao("Cancelar", "pmc-sec", j.fechar), botao("Confirmar Pix", "pmc-pri", b => enviar(b, false)))
+        );
+    };
+
+    const acompanhar = async (ps: Pagamento[]) => {
+        // pedido igual a um antigo: o servidor devolve o Pix que já existia, não manda outro
+        // (um Pix novo nunca volta já pago na primeira resposta)
+        const antigo = ps.some(p => p.status === "PAGO" || Date.now() - new Date(p.criado).getTime() > 3 * 60_000);
+        ps.forEach(p => { if (p.status !== "FALHOU" && p.status !== "CANCELADO") amb.aoAceitar?.(p); });
+        for (let n = 0; ; n++) {
+            const acabou = ps.every(p => FINAIS.includes(p.status) || p.status === "REVISAR");
+            corpo.replaceChildren(
+                antigo && el("div", "pmc-aviso", `Este Pix já tinha sido feito em ${quando(ps[0].criado)}. Nada foi enviado agora.`) || "",
+                ...ps.map(p => linhaPix(amb, p, true)),
+                !acabou && el("div", "pmc-sub", n < 20 ? "Pix saindo…" : "Está demorando. Pode fechar: o valor fica reservado e o painel avisa quando terminar.") || "",
+                el("div", "pmc-linha", botao("Fechar", "pmc-sec", j.fechar))
+            );
+            if (acabou || n >= 20) return;
+            await new Promise(r => setTimeout(r, 3000));
+            if (!j.aberta()) return;
+            ps = await Promise.all(ps.map(p => FINAIS.includes(p.status) ? p : amb.api("POST", `/api/pagamentos/${p.id}/atualizar`, {}).then(x => x ?? p, () => p)));
+        }
+    };
+    await mostrar();
+}
+
+function linhaPix(amb: Ambiente, p: Pagamento, aberto = false, recarregar?: () => void) {
+    const andamento = !FINAIS.includes(p.status);
+    const d = el("details", "pmc-pix");
+    d.open = aberto;
+    const resumo = el("summary", "",
+        el("div", "pmc-pix-quem", el("b", "", p.jogador_nome), el("div", "pmc-sub", [p.tipo === "REEMBOLSO" && "reembolso", p.fila_nome, andamento ? `há ${faz(p.criado)}` : quando(p.criado)].filter(Boolean).join(" · "))),
+        el("b", "pmc-num", dinheiro(p.valor_cents)),
+        el("span", `pmc-st pmc-st-${andamento ? "and" : p.status.toLowerCase()}`, STATUS[p.status] ?? p.status));
+    const dentro = el("div", "pmc-pix-mais", el("div", "pmc-sub", `${p.chave_tipo} ${p.chave}`),
+        p.motivo && el("div", "pmc-sub", `Motivo: ${MOTIVOS[p.motivo] ?? p.motivo}`), p.e2e && el("div", "pmc-sub", `Código do Pix: ${p.e2e}`));
+    if (p.status === "FALHOU" || p.status === "CANCELADO") dentro.append(el("div", "pmc-sub", "O valor e a taxa voltaram para a carteira."));
+    if (p.status === "PAGO") dentro.append(botoesComprovante(amb, p));
+    const erro = el("div", "pmc-erro");
+    if (recarregar && (p.status === "FALHOU" || p.status === "CANCELADO") && !p.repetido_por)
+        dentro.append(botao("Tentar de novo", "pmc-sec", b => {
+            // segundo toque confirma: é dinheiro saindo
+            if (b.dataset.ok !== "1") { b.dataset.ok = "1"; b.textContent = `Enviar ${dinheiro(p.valor_cents)} de novo?`; return; }
+            ocupado(b, "Enviando…", async () => {
+                try { (await amb.api("POST", `/api/pagamentos/${p.id}/repetir`, {})).forEach((x: Pagamento) => amb.aoAceitar?.(x)); recarregar(); } catch (e) { erro.textContent = msgErro(e); }
+            });
+        }));
+    d.append(resumo, dentro, erro);
+    return d;
+}
+
+/* ================= carteira ================= */
+type Aba = "inicio" | "pix" | "lotes" | "reembolso" | "aparelhos";
+const ABAS: [Aba, string][] = [["inicio", "Saldo"], ["pix", "Pix"], ["lotes", "Lotes"], ["reembolso", "Reembolsar"], ["aparelhos", "Aparelhos"]];
+
+export async function abrirCarteira(amb: Ambiente, op: { aba?: Aba; fila?: Fila | null; jogadores?: Partial<Destino>[]; valorCents?: number; } = {}) {
+    const j = janela("pmc-grande");
+    const nav = el("div", "pmc-abas");
+    const corpo = el("div", "pmc-corpo");
+    j.card.append(cabecalho("Carteira do Mediador", "", j.fechar), nav, corpo);
+
+    let vez = 0;
+    const mostrar = async (aba: Aba) => {
+        const minha = ++vez;
+        const atual = () => minha === vez && j.aberta();
+        nav.replaceChildren();
+        corpo.replaceChildren(el("div", "pmc-sub", "Carregando…"));
+        try {
+            if (!await amb.ligada()) { corpo.replaceChildren(telaConectar(amb, atual, () => mostrar("inicio"))); return; }
+            nav.replaceChildren(...ABAS.map(([k, t]) => botao(t, k === aba ? "pmc-aba pmc-ativa" : "pmc-aba", () => mostrar(k))));
+            const conteudo = await TELAS[aba](atual);
+            if (atual()) corpo.replaceChildren(conteudo);
+        } catch (e) {
+            if (!atual()) return;
+            if (!(e instanceof ErroApi)) amb.log("erro na carteira", e);
+            corpo.replaceChildren(el("div", "pmc-erro", msgErro(e)), botao("Tentar de novo", "pmc-sec", () => mostrar(aba)));
+        }
+    };
+
+    const TELAS: Record<Aba, (atual: () => boolean) => Promise<HTMLElement>> = {
+        async inicio(atual) {
+            const [me, ext] = await Promise.all([amb.api("GET", "/api/me"), amb.api("GET", "/api/extrato?limit=30")]);
+            const valor = el("input", "pmc-in");
+            valor.placeholder = "Valor, ex: 50,00";
+            valor.inputMode = "decimal";
+            const area = el("div");
+            const depositar = botao("Depositar", "pmc-pri", b => ocupado(b, "Gerando Pix…", async () => {
+                const v = lerCentavos(valor.value);
+                if (!v) { area.replaceChildren(el("div", "pmc-erro", "Digite o valor, ex: 50,00")); return; }
+                try { deposito(await amb.api("POST", "/api/depositos", { valorCents: v }), area, atual); } catch (e) { area.replaceChildren(el("div", "pmc-erro", msgErro(e))); }
+            }));
+            valor.onkeydown = ev => { if (ev.key === "Enter" && !depositar.disabled) depositar.click(); };
+            return el("div", "",
+                el("div", "pmc-saldo", dinheiro(me.saldoCents)),
+                el("div", "pmc-sub", me.emAndamento.quantidade ? `${me.emAndamento.quantidade} Pix saindo · ${dinheiro(me.emAndamento.cents)} reservados` : "disponível"),
+                (me.travado || me.motivoPausa) && el("div", "pmc-aviso", me.travado ? `Carteira travada: ${me.travado}` : `Pagamentos pausados: ${me.motivoPausa}`),
+                el("div", "pmc-linha pmc-dep", valor, depositar),
+                el("div", "pmc-sub", `Taxa: ${dinheiro(me.taxaDepositoCents)} por depósito e ${dinheiro(me.taxaPixCents)} por Pix enviado.`),
+                area,
+                el("h3", "", "Extrato"),
+                ext.length ? el("div", "", ...ext.map((x: any) => el("div", "pmc-ext", el("div", "", x.descricao ?? x.tipo, el("div", "pmc-sub", quando(x.criado))), el("b", `pmc-num ${x.valor_cents > 0 ? "pmc-bom" : ""}`, dinheiro(x.valor_cents)))))
+                    : el("div", "pmc-sub", "Nada por aqui ainda. Faça o primeiro depósito."));
+        },
+        async pix(atual) {
+            const q = el("input", "pmc-in");
+            q.placeholder = "Nome, chave, fila, valor ou código do Pix";
+            const grupo = el("select", "pmc-in");
+            for (const [v, t] of [["pendentes", "Saindo"], ["pagos", "Pagos"], ["falhos", "Não saíram"], ["devolvidos", "Devolvidos"], ["", "Todos"]]) grupo.append(new Option(t, v));
+            const de = el("input", "pmc-in"), ate = el("input", "pmc-in");
+            de.type = ate.type = "date";
+            de.title = "De"; ate.title = "Até";
+            const lista = el("div");
+            const buscar = async () => {
+                const p = new URLSearchParams({ limit: "100", grupo: grupo.value, q: q.value.trim(), de: de.value, ate: ate.value });
+                for (const [k, v] of [...p]) if (!v) p.delete(k);
+                try {
+                    const r: Pagamento[] = await amb.api("GET", `/api/pagamentos?${p}`);
+                    if (atual()) lista.replaceChildren(...(r.length ? r.map(x => linhaPix(amb, x, false, buscar)) : [el("div", "pmc-sub", grupo.value === "pendentes" && !q.value ? "Nenhum Pix saindo agora." : "Nada encontrado.")]));
+                } catch (e) { lista.replaceChildren(el("div", "pmc-erro", msgErro(e))); }
+            };
+            grupo.onchange = de.onchange = ate.onchange = buscar;
+            q.onkeydown = ev => { if (ev.key === "Enter") buscar(); };
+            buscar();
+            return el("div", "", el("div", "pmc-linha", q, botao("Buscar", "pmc-sec", buscar)), el("div", "pmc-linha", grupo, de, ate), lista);
+        },
+        async lotes(atual) {
+            const r: any[] = await amb.api("GET", "/api/lotes?limit=50");
+            if (!r.length) return el("div", "pmc-sub", "Nenhum lote ainda. Cada pagamento ou reembolso vira um lote.");
+            return el("div", "", ...r.map(l => {
+                const d = el("details", "pmc-pix");
+                const dentro = el("div", "pmc-pix-mais");
+                d.append(el("summary", "", el("div", "pmc-pix-quem", el("b", "", `${l.itens} Pix`), el("div", "pmc-sub", `${quando(l.criado)} · ${l.pagos} pago(s)${l.falhos ? ` · ${l.falhos} não saíram` : ""}`)), el("b", "pmc-num", dinheiro(l.total_cents))), dentro);
+                d.ontoggle = async () => {
+                    if (!d.open || dentro.childElementCount) return;
+                    try { const ps: Pagamento[] = await amb.api("GET", `/api/pagamentos?lote=${l.id}`); if (atual()) dentro.replaceChildren(...ps.map(p => linhaPix(amb, p))); } catch (e) { dentro.replaceChildren(el("div", "pmc-erro", msgErro(e))); }
+                };
+                return d;
+            }));
+        },
+        async reembolso() {
+            const linhas = [0, 1].map(i => {
+                const pre = op.jogadores?.[i];
+                const nome = el("input", "pmc-in"), chave = el("input", "pmc-in"), valor = el("input", "pmc-in pmc-curto"), tipo = el("select", "pmc-in pmc-curto");
+                nome.placeholder = `Jogador ${i + 1}`; chave.placeholder = "Chave Pix"; valor.placeholder = "Valor";
+                for (const t of ["tipo", "cpf", "celular", "e-mail", "aleatória", "cnpj"]) tipo.append(new Option(t, t === "tipo" ? "" : t));
+                nome.value = pre?.jogadorNome ?? ""; chave.value = pre?.chave ?? ""; tipo.value = pre?.chaveTipo ?? "";
+                if (op.valorCents) valor.value = (op.valorCents / 100).toFixed(2).replace(".", ",");
+                return { nome, chave, valor, tipo, jogadorId: pre?.jogadorId };
+            });
+            const erro = el("div", "pmc-erro");
+            return el("div", "",
+                el("p", "", op.fila ? `Devolve o dinheiro dos jogadores de ${op.fila.nome}. Deixe uma linha em branco para reembolsar só um.` : "Abra o canal da fila antes, para o reembolso ficar ligado a ela."),
+                ...linhas.map(l => el("div", "pmc-reemb", l.nome, l.valor, l.chave, l.tipo)),
+                erro,
+                botao("Revisar reembolso", "pmc-pri", () => {
+                    const usadas = linhas.filter(l => l.chave.value.trim());
+                    const itens = usadas.map(l => ({ jogadorId: l.jogadorId, jogadorNome: l.nome.value.trim() || "Jogador", chave: l.chave.value.trim(), chaveTipo: l.tipo.value || undefined, valorCents: lerCentavos(l.valor.value) }));
+                    if (!itens.length) { erro.textContent = "Preencha a chave Pix de pelo menos um jogador."; return; }
+                    if (itens.some(i => !i.valorCents)) { erro.textContent = "Preencha o valor de cada jogador."; return; }
+                    erro.textContent = "";
+                    confirmarPix(amb, "REEMBOLSO", op.fila ?? null, itens);
+                }));
+        },
+        async aparelhos() {
+            const r: any[] = await amb.api("GET", "/api/sessoes");
+            return el("div", "", el("p", "", "Computadores ligados nesta carteira."),
+                ...r.map(s => el("div", "pmc-ext", el("div", "", s.dispositivo ?? "Computador", el("div", "pmc-sub", `último uso ${quando(s.ultimo_uso ?? s.criado)}`)),
+                    botao("Desligar", "pmc-sec", b => ocupado(b, "…", async () => { await amb.api("POST", `/api/sessoes/${s.id}/sair`, {}); mostrar("aparelhos"); })))),
+                botao("Sair da carteira neste computador", "pmc-perigo", b => ocupado(b, "Saindo…", async () => { await amb.sair(); mostrar("inicio"); })));
+        }
+    };
+
+    const deposito = async (d: any, area: HTMLElement, atual: () => boolean) => {
+        const qr = qrcode(0, "M");
+        if (!d.copia_cola) { area.replaceChildren(el("div", "pmc-erro", d.erro ? `A TurbofyPay recusou: ${d.erro}` : "O Pix não foi gerado. Tente de novo.")); return; }
+        qr.addData(d.copia_cola); qr.make();
+        const img = el("img", "pmc-qr");
+        img.src = qr.createDataURL(6, 12);
+        img.alt = "QR Code do depósito";
+        const estado = el("div", "pmc-sub", "Esperando o pagamento. O saldo entra sozinho.");
+        area.replaceChildren(el("div", "pmc-depo", img, el("b", "", dinheiro(Number(d.valor_cents))),
+            botao("Copiar Pix Copia e Cola", "pmc-pri", b => { navigator.clipboard.writeText(d.copia_cola); b.textContent = "Copiado ✓"; }), estado));
+        while (atual() && area.isConnected) {
+            await new Promise(r => setTimeout(r, 5000));
+            const n = await amb.api("GET", `/api/depositos/${d.id}`).catch(() => null);
+            if (n?.status === "PAGO") { if (atual()) mostrar("inicio"); return; }
+            if (n && n.status !== "PENDENTE") { estado.textContent = "Este Pix venceu. Gere outro."; return; }
+        }
+    };
+
+    await mostrar(op.aba ?? "inicio");
+}
+
+export const CARTEIRA_CSS = `
+.pmc-fundo { color-scheme: dark; scrollbar-width: thin; position: fixed; inset: 0; z-index: 10002; display: grid; place-items: center; background: rgb(8 6 14 / .72); outline: none;
+  font: 14px/1.45 var(--font-primary, "gg sans", "Segoe UI", sans-serif); color: #f4f2f8; }
+.pmc-card { background: #17151f; border: 1px solid #332e42; border-radius: 16px; padding: 20px; box-sizing: border-box; max-height: calc(100vh - 32px);
+  display: flex; flex-direction: column; box-shadow: 0 24px 70px rgb(0 0 0 / .6); }
+.pmc-pequena { width: min(380px, calc(100vw - 24px)); overflow-y: auto; }
+.pmc-grande { width: min(560px, calc(100vw - 24px)); height: min(700px, calc(100vh - 32px)); }
+.pmc-corpo { scrollbar-width: thin; overflow-y: auto; min-height: 0; flex: 1; padding-right: 4px; }
+.pmc-topo { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
+.pmc-tit { font-size: 17px; font-weight: 700; }
+.pmc-sub { font-size: 12.5px; color: #a49eb5; overflow-wrap: anywhere; }
+.pmc-card p { margin: 0 0 12px; }
+.pmc-card h3 { font-size: 14px; font-weight: 700; margin: 22px 0 6px; color: #f4f2f8; }
+.pmc-bt { font: inherit; font-weight: 600; border-radius: 9px; border: 1px solid transparent; padding: 9px 14px; cursor: pointer; color: #f4f2f8; }
+.pmc-bt:disabled { opacity: .6; cursor: default; }
+.pmc-bt:focus-visible, .pmc-in:focus-visible, .pmc-pix summary:focus-visible { outline: 2px solid #a78bfa; outline-offset: 1px; }
+.pmc-pri { background: #7c3aed; } .pmc-pri:hover:not(:disabled) { background: #8b4df5; }
+.pmc-sec { background: #262231; border-color: #3b354c; } .pmc-sec:hover:not(:disabled) { background: #302b3e; }
+.pmc-perigo { background: transparent; border-color: #b4434a; color: #ff9a9f; margin-top: 10px; }
+.pmc-x { background: transparent; color: #a49eb5; padding: 4px 8px; }
+.pmc-abas { display: flex; gap: 2px; margin-bottom: 16px; border-bottom: 1px solid #332e42; }
+.pmc-abas:empty { display: none; }
+.pmc-aba { background: transparent; color: #a49eb5; border-radius: 0; padding: 8px 11px; margin-bottom: -1px; border-bottom: 2px solid transparent; }
+.pmc-aba:hover { color: #f4f2f8; } .pmc-ativa { color: #f4f2f8; border-bottom-color: #8b5cf6; }
+.pmc-saldo { font-size: 38px; line-height: 1.1; font-weight: 800; font-variant-numeric: tabular-nums; }
+.pmc-linha { display: flex; gap: 8px; align-items: center; margin: 10px 0; }
+.pmc-pequena .pmc-linha > .pmc-bt { flex: 1; }
+.pmc-dep { margin-top: 18px; }
+.pmc-in { font: inherit; flex: 1; min-width: 0; box-sizing: border-box; background: #0f0d15; color: #f4f2f8; border: 1px solid #3b354c; border-radius: 9px; padding: 9px 11px; color-scheme: dark; }
+.pmc-reemb { display: grid; grid-template-columns: 1fr 120px; gap: 8px; margin-bottom: 16px; }
+.pmc-num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pmc-bom { color: #4ade80; } .pmc-ruim { color: #ff9a9f; }
+.pmc-ext, .pmc-destino { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid #262231; overflow-wrap: anywhere; }
+.pmc-conta { display: grid; grid-template-columns: 1fr auto; gap: 6px; margin: 14px 0; }
+.pmc-conta dt { color: #a49eb5; } .pmc-conta dd { margin: 0; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+.pmc-erro { color: #ff9a9f; } .pmc-erro:empty { display: none; } .pmc-erro .pmc-bt { display: block; }
+.pmc-aviso { background: #3a2c12; color: #ffd98a; border-radius: 9px; padding: 9px 12px; margin: 10px 0; }
+.pmc-pix { border-bottom: 1px solid #262231; }
+.pmc-pix summary { display: flex; align-items: center; gap: 10px; padding: 10px 0; cursor: pointer; list-style: none; }
+.pmc-pix-quem { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.pmc-pix-mais { padding: 0 0 12px; }
+.pmc-st { font-size: 12px; font-weight: 600; min-width: 66px; text-align: right; color: #a49eb5; }
+.pmc-st-pago { color: #4ade80; } .pmc-st-falhou, .pmc-st-cancelado { color: #ff9a9f; } .pmc-st-and { color: #ffd98a; } .pmc-st-devolvido { color: #a5b4fc; }
+.pmc-depo { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 16px 0; }
+.pmc-qr { width: 220px; height: 220px; border-radius: 10px; background: #fff; image-rendering: pixelated; }
+.pmc-codigo { font: 700 20px var(--font-code, Consolas, monospace); background: #0f0d15; border: 1px solid #3b354c; border-radius: 9px; padding: 14px; text-align: center; user-select: all; }
+`;
