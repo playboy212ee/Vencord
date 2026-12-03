@@ -197,6 +197,28 @@ function telaConectar(amb: Ambiente, aberta: () => boolean, pronto: () => void, 
 /* ================= pagar ================= */
 const naoSaiu = (p: Pagamento) => p.status === "FALHOU" || p.status === "CANCELADO";
 
+/** manda o Pix e avisa o painel. Devolve o que precisa ser mostrado; vazio = deu certo, ou o painel acompanha sozinho */
+async function enviarPix(amb: Ambiente, tipo: "PAGAR" | "REEMBOLSO", fila: Fila | null, itens: Destino[], forcar: boolean): Promise<{ ps?: Pagamento[]; aviso?: string; erro?: ErroApi; }> {
+    const naFila = tipo === "PAGAR" ? fila : null;
+    if (naFila) amb.aoEnviar?.(naFila, itens[0].valorCents);
+    try {
+        const r: Pagamento[] = await amb.api("POST", tipo === "PAGAR" ? "/api/pix" : "/api/reembolso",
+            tipo === "PAGAR" ? { fila, item: itens[0], forcar } : { fila, itens, forcar });
+        if (r.every(naoSaiu) && naFila) amb.aoFalhar?.(naFila);
+        r.filter(p => !naoSaiu(p)).forEach(p => amb.aoAceitar?.(p));
+        const antigo = r.some(p => p.repetido);
+        return antigo || r.some(naoSaiu) ? { ps: r, aviso: antigo ? `Este Pix já tinha sido pedido em ${quando(r[0].criado)}. Não foi enviado de novo.` : "" } : {};
+    } catch (e) {
+        if (!(e instanceof ErroApi)) amb.log("erro ao pagar", e);
+        // sem resposta: o Pix pode ter saído. O canal continua em PAGANDO até o painel confirmar com o servidor
+        if (naFila && (!(e instanceof ErroApi) || e.code === "SEM_RESPOSTA")) return {};
+        // "já paga": também quem decide é a conferência com o servidor
+        if (naFila && (e as ErroApi).code !== "FILA_JA_PAGA") amb.aoFalhar?.(naFila);
+        return { erro: e instanceof ErroApi ? e : new ErroApi("ERRO", msgErro(e)) };
+    }
+}
+const podeForcar = (e?: ErroApi) => e?.code === "FILA_JA_PAGA" || e?.code === "REPETIDO";
+
 /** confirmação do Pix; "itens" com mais de um = reembolso da fila. Depois de confirmar, a janela fecha e quem acompanha é o painel */
 export async function confirmarPix(amb: Ambiente, tipo: "PAGAR" | "REEMBOLSO", fila: Fila | null, itens: Destino[], falha?: ErroApi) {
     const j = janela("pmc-pequena");
@@ -216,31 +238,16 @@ export async function confirmarPix(amb: Ambiente, tipo: "PAGAR" | "REEMBOLSO", f
         const erro = el("div", "pmc-erro");
         const enviar = async (forcar: boolean) => {
             j.fechar();
-            const naFila = tipo === "PAGAR" ? fila : null;
-            if (naFila) amb.aoEnviar?.(naFila, itens[0].valorCents);
-            try {
-                const r: Pagamento[] = await amb.api("POST", tipo === "PAGAR" ? "/api/pix" : "/api/reembolso",
-                    tipo === "PAGAR" ? { fila, item: itens[0], forcar } : { fila, itens, forcar });
-                const recusado = r.every(naoSaiu);
-                if (recusado && naFila) amb.aoFalhar?.(naFila);
-                r.filter(p => !naoSaiu(p)).forEach(p => amb.aoAceitar?.(p));
-                const antigo = r.some(p => p.repetido);
-                if (antigo || r.some(naoSaiu)) mostrarPix(amb, r, antigo ? `Este Pix já tinha sido pedido em ${quando(r[0].criado)}. Não foi enviado de novo.` : "");
-            } catch (e) {
-                if (!(e instanceof ErroApi)) amb.log("erro ao pagar", e);
-                // sem resposta: o Pix pode ter saído. O canal continua em PAGANDO até o painel confirmar com o servidor
-                if (naFila && (!(e instanceof ErroApi) || e.code === "SEM_RESPOSTA")) return;
-                // "já paga": também quem decide é a conferência com o servidor
-                if (naFila && (e as ErroApi).code !== "FILA_JA_PAGA") amb.aoFalhar?.(naFila);
-                confirmarPix(amb, tipo, fila, itens, e instanceof ErroApi ? e : new ErroApi("ERRO", msgErro(e)));
-            }
+            const r = await enviarPix(amb, tipo, fila, itens, forcar);
+            if (r.erro) confirmarPix(amb, tipo, fila, itens, r.erro);
+            else if (r.ps) mostrarPix(amb, r.ps, r.aviso);
         };
         if (falha) {
             // sem resposta: não dá para saber se chegou; repetir é seguro (o servidor reconhece o mesmo pedido)
             erro.append(falha.code === "SEM_RESPOSTA"
                 ? "Sem resposta do servidor. Toque em Confirmar de novo: se o Pix já tiver saído, ele não sai duas vezes."
                 : falha.message);
-            if (falha.code === "FILA_JA_PAGA" || falha.code === "REPETIDO") erro.append(botao("Pagar mesmo assim", "pmc-perigo", () => enviar(true)));
+            if (podeForcar(falha)) erro.append(botao("Pagar mesmo assim", "pmc-perigo", () => enviar(true)));
         }
         corpo.replaceChildren(
             ...itens.map(i => el("div", "pmc-destino", el("div", "", el("b", "", i.jogadorNome), el("div", "pmc-sub", `${i.chaveTipo ?? "chave"} ${i.chave}`)), el("b", "pmc-num", dinheiro(i.valorCents)))),
@@ -256,6 +263,120 @@ export async function confirmarPix(amb: Ambiente, tipo: "PAGAR" | "REEMBOLSO", f
     };
 
     await mostrar();
+}
+
+/* ================= escolher filas e pagar todas juntas ================= */
+export interface FilaParaPagar {
+    fila: Fila; valorCents: number;
+    opcoes: (Omit<Destino, "valorCents"> & { ganhou: boolean; })[]; // quem mandou a chave nessa fila
+    escolhido: number;                                             // -1 = não dá para saber quem ganhou
+    avisos: string[];
+}
+
+export async function pagarFilas(amb: Ambiente, lista: FilaParaPagar[]) {
+    const j = janela("pmc-media");
+    const corpo = el("div", "pmc-corpo"), pe = el("div");
+    j.card.append(cabecalho("Pagar filas", "Marque as que você quer pagar agora", j.fechar), corpo, pe);
+
+    const mostrar = async () => {
+        pe.replaceChildren();
+        if (!lista.length) { corpo.replaceChildren(el("div", "pmc-sub", "Nenhuma fila para pagar agora.")); return; }
+        corpo.replaceChildren(el("div", "pmc-sub", "Carregando o saldo…"));
+        let me: any;
+        try {
+            if (!await amb.ligada()) { corpo.replaceChildren(telaConectar(amb, j.aberta, mostrar, () => pagarFilas(amb, lista))); return; }
+            me = await amb.api("GET", "/api/me");
+        } catch (e) { corpo.replaceChildren(el("div", "pmc-erro", msgErro(e)), botao("Tentar de novo", "pmc-sec", mostrar)); return; }
+
+        const linhas = lista.map(x => {
+            const marca = el("input", "pmc-marca");
+            marca.type = "checkbox";
+            marca.setAttribute("aria-label", `Pagar ${x.fila.nome}`);
+            const valor = el("input", "pmc-in pmc-valor");
+            valor.value = x.valorCents ? (x.valorCents / 100).toFixed(2).replace(".", ",") : "";
+            valor.placeholder = "Valor";
+            valor.setAttribute("aria-label", `Valor de ${x.fila.nome}`);
+            const quem = el("select", "pmc-in");
+            quem.setAttribute("aria-label", `Quem recebe em ${x.fila.nome}`);
+            if (x.escolhido < 0) quem.append(new Option("Escolha quem ganhou", "-1"));
+            x.opcoes.forEach((o, i) => quem.append(new Option(`${o.jogadorNome}${o.ganhou ? " (ganhou)" : ""}`, String(i))));
+            quem.value = String(x.escolhido);
+            const chave = el("div", "pmc-sub"), alerta = el("div", "pmc-erro pmc-alerta");
+            const destino = () => x.opcoes[Number(quem.value)];
+            const pronto = () => !!destino() && lerCentavos(valor.value) > 0;
+            const conferir = () => {
+                const d = destino();
+                chave.textContent = d ? `${d.chaveTipo ?? "chave"} ${d.chave}` : x.opcoes.length ? "" : "Ninguém mandou a chave Pix nessa fila";
+                alerta.textContent = [...d && !d.ganhou && x.opcoes.some(o => o.ganhou) ? ["Essa chave não é de quem ganhou"] : [], ...x.avisos].join(" · ");
+                marca.disabled = !pronto();
+                if (marca.disabled) marca.checked = false;
+                somar();
+            };
+            marca.onchange = () => somar();
+            valor.oninput = quem.onchange = conferir;
+            const umSo = x.opcoes.length === 1 && x.escolhido === 0;
+            const linha = el("div", "pmc-fila", marca,
+                el("div", "pmc-fila-quem", el("label", "pmc-fila-nome", x.fila.nome), umSo ? el("div", "", x.opcoes[0].jogadorNome) : x.opcoes.length ? quem : null, chave, alerta), valor);
+            linha.querySelector("label")!.onclick = () => { if (!marca.disabled) { marca.checked = !marca.checked; somar(); } };
+            return { x, marca, valor, destino, pronto, conferir, alerta, linha };
+        });
+
+        const resumo = el("div", "pmc-sub");
+        const confirmar = botao("", "pmc-pri", () => {
+            const escolhidas = linhas.filter(l => l.marca.checked && l.pronto()).map(l => {
+                const { ganhou, ...d } = l.destino();
+                return { fila: l.x.fila, item: { ...d, valorCents: lerCentavos(l.valor.value) } };
+            });
+            j.fechar();
+            enviarVarios(amb, escolhidas);
+        });
+        const depositar = botao("Depositar", "pmc-sec", () => { j.fechar(); abrirCarteira(amb); });
+        const prontas = () => linhas.filter(l => !l.marca.disabled && !l.alerta.textContent);
+        const todas = botao("Marcar as sem aviso", "pmc-sec", () => { prontas().forEach(l => { l.marca.checked = true; }); somar(); });
+        function somar() {
+            const m = linhas.filter(l => l.marca.checked);
+            const total = m.reduce((t, l) => t + lerCentavos(l.valor.value) + me.taxaPixCents, 0);
+            const depois = me.saldoCents - total;
+            resumo.textContent = !m.length ? `Saldo: ${dinheiro(me.saldoCents)}`
+                : depois < 0 ? `Sai ${dinheiro(total)} com as taxas. Faltam ${dinheiro(-depois)}.` : `Sai ${dinheiro(total)} com as taxas. Sobra ${dinheiro(depois)}.`;
+            resumo.classList.toggle("pmc-ruim", depois < 0);
+            confirmar.textContent = m.length ? `Confirmar ${m.length} Pix` : "Marque uma fila";
+            confirmar.disabled = !m.length || depois < 0;
+            depositar.style.display = depois < 0 ? "" : "none";
+        }
+        linhas.forEach(l => l.conferir());
+        todas.style.display = prontas().length > 1 ? "" : "none";
+        corpo.replaceChildren(...linhas.map(l => l.linha));
+        pe.replaceChildren(resumo, el("div", "pmc-linha", todas, depositar, confirmar));
+    };
+    await mostrar();
+}
+
+/** um Pix por fila, cada um com as próprias proteções; no fim mostra só as que precisam de você */
+async function enviarVarios(amb: Ambiente, lista: { fila: Fila; item: Destino; }[]) {
+    const pendentes = [...lista];
+    const ruins: { fila: Fila; item: Destino; texto: string; forcar: boolean; }[] = [];
+    const trabalhar = async () => {
+        for (let x = pendentes.shift(); x; x = pendentes.shift()) {
+            const r = await enviarPix(amb, "PAGAR", x.fila, [x.item], false);
+            if (r.erro) ruins.push({ ...x, texto: r.erro.message, forcar: podeForcar(r.erro) });
+            else if (r.ps) ruins.push({ ...x, texto: r.aviso || `Não saiu: ${MOTIVOS[r.ps[0].motivo ?? ""] ?? r.ps[0].motivo ?? "o banco recusou"}`, forcar: false });
+        }
+    };
+    await Promise.all([trabalhar(), trabalhar(), trabalhar()]);
+    if (!ruins.length) return;
+    const j = janela("pmc-pequena");
+    const bons = lista.length - ruins.length;
+    j.card.append(cabecalho(ruins.length === 1 ? "1 fila não foi paga" : `${ruins.length} filas não foram pagas`, bons ? `${bons === 1 ? "A outra está" : `As outras ${bons} estão`} sendo ${bons === 1 ? "paga" : "pagas"}` : "", j.fechar),
+        ...ruins.map(x => {
+            const linha = el("div", "pmc-fila-ruim", el("b", "", `${x.fila.nome} · ${dinheiro(x.item.valorCents)}`), el("div", "pmc-sub", x.item.jogadorNome), el("div", "pmc-erro", x.texto));
+            if (x.forcar) linha.append(botao("Pagar mesmo assim", "pmc-perigo", async b => {
+                b.disabled = true; b.textContent = "Enviando…";
+                const r = await enviarPix(amb, "PAGAR", x.fila, [x.item], true);
+                b.textContent = r.erro ? r.erro.message : r.ps ? r.aviso || "Não saiu" : "Enviado";
+            }));
+            return linha;
+        }), el("div", "pmc-linha", botao("Fechar", "pmc-sec", j.fechar)));
 }
 
 /** janela com o resultado: motivo da falha ou comprovante */
@@ -444,6 +565,14 @@ export const CARTEIRA_CSS = `
   display: flex; flex-direction: column; box-shadow: 0 24px 70px rgb(0 0 0 / .6); }
 .pmc-pequena { width: min(380px, calc(100vw - 24px)); overflow-y: auto; }
 .pmc-grande { width: min(560px, calc(100vw - 24px)); height: min(700px, calc(100vh - 32px)); }
+.pmc-media { width: min(460px, calc(100vw - 24px)); }
+.pmc-media .pmc-linha { margin-bottom: 0; } .pmc-media .pmc-linha > .pmc-pri { margin-left: auto; }
+.pmc-media > div:last-child { padding-top: 12px; }
+.pmc-fila { display: grid; grid-template-columns: 20px 1fr 92px; gap: 12px; align-items: start; padding: 12px 0; border-bottom: 1px solid #262231; }
+.pmc-marca { width: 20px; height: 20px; margin: 1px 0 0; accent-color: #7c3aed; cursor: pointer; } .pmc-marca:disabled { cursor: default; opacity: .4; }
+.pmc-fila-quem { min-width: 0; overflow-wrap: anywhere; } .pmc-fila-quem select { width: 100%; margin: 4px 0; padding: 6px 8px; }
+.pmc-fila-nome { font-weight: 700; cursor: pointer; } .pmc-valor { width: 100%; text-align: right; }
+.pmc-alerta { font-size: 12.5px; } .pmc-fila-ruim { padding: 10px 0; border-bottom: 1px solid #262231; }
 .pmc-corpo { scrollbar-width: thin; overflow-y: auto; min-height: 0; flex: 1; padding-right: 4px; }
 .pmc-topo { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
 .pmc-tit { font-size: 17px; font-weight: 700; }

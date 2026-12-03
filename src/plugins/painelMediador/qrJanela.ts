@@ -160,6 +160,7 @@ export function abrirJanelaQr(o: OpcoesQr) {
     chip("−1", () => definir(Math.max(0, (valor ?? 0) - 1) || undefined));
     chip("+1", () => definir((valor ?? 0) + 1));
     chip("×2", () => definir(valor ? valor * 2 : undefined), "", "Dobro");
+    chip("÷2", () => definir(valor ? Math.floor(Math.round(valor * 100) / 2) / 100 || undefined : undefined), "", "Metade (reembolso de cada jogador)");
     chip("Livre", () => definir(undefined), "", "QR sem valor: quem paga digita no app");
 
     /* QR */

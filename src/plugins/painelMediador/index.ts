@@ -21,7 +21,7 @@ import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
 import { insertTextIntoChatInputBox, sendMessage } from "@utils/discord";
 import definePlugin, { IconComponent, OptionType, PluginNative } from "@utils/types";
-import { abrirCarteira, type Ambiente, CARTEIRA_CSS, confirmarPix, dinheiro, ErroApi, FINAIS, type Pagamento, verPix } from "./carteiraJanela";
+import { abrirCarteira, type Ambiente, CARTEIRA_CSS, confirmarPix, dinheiro, ErroApi, FINAIS, type FilaParaPagar, type Pagamento, pagarFilas, verPix } from "./carteiraJanela";
 import { type Pedacos, Sincronia } from "./sincronia";
 import { abrirJanelaQr, type Chave, fecharQr, lerValor, QR_CSS, reais } from "./qrJanela";
 import { ChannelStore, DraftType, GuildChannelStore, GuildMemberStore, GuildStore, Menu, NavigationRouter, React, ReadStateStore, SelectedChannelStore, SelectedGuildStore, showToast, UploadHandler, UserStore } from "@webpack/common";
@@ -1588,7 +1588,10 @@ function caixasAvisos(avisos: Aviso[]): HTMLElement[] {
         const topo = el("div", "pm-topo");
         const titulo = el("span", "pm-av-titulo");
         titulo.append(el("span", "pm-av-bola"), document.createTextNode(AVISO_TITULO[tipo]));
-        topo.append(titulo, el("span", "pm-av-cont", String(lst.length)));
+        const dir = el("span", "pm-dir");
+        if (tipo === "pagar") dir.append(botaoPagarFilas());
+        dir.append(el("span", "pm-av-cont", String(lst.length)));
+        topo.append(titulo, dir);
         topo.onclick = () => caixa.classList.toggle("pm-min");
         const corpo = el("div", "pm-lista");
         for (const a of lst) {
@@ -1939,6 +1942,7 @@ function caixaAtivas(): HTMLElement {
     topo.title = st.ativasLista ? "Esconder a lista" : "Ver a lista";
     const total = lst.reduce((t, x) => t + (valorNumDoCanal(x.canal.name) ?? 0), 0);
     const dir = el("span", "pm-dir");
+    if (lst.some(x => x.fase === "pagar" && !filas[x.id]?.pago)) dir.append(botaoPagarFilas());
     if (total) {
         const t = el("span", "pm-at-total", `R$ ${reais(total)}`);
         t.title = "Total de apostas das filas ativas";
@@ -1972,6 +1976,33 @@ function caixaAtivas(): HTMLElement {
     }
     caixa.append(topo, ...(st.avisoAtivas ? [resumo] : []), corpo);
     return caixa;
+}
+
+/** filas para pagar, com quem mandou a chave em cada uma */
+function filasParaPagar(): FilaParaPagar[] {
+    const eu = minhaConta();
+    return filasAtivas().filter(x => x.fase === "pagar" && !filas[x.id]?.pago).map(({ id, canal }) => {
+        const f = filas[id];
+        const ganhou = f.vencedor?.ids.length ? f.vencedor.ids : f.timer && !f.timer.parado ? [f.timer.autor] : [];
+        const opcoes = Object.entries(f.hist).filter(([uid, h]) => uid !== eu && h.chaveTxt && !h.chaveTxt.endsWith(": ?")).map(([uid, h]) => {
+            const [tipo, ...resto] = h.chaveTxt!.split(": ");
+            const u: any = UserStore.getUser(uid);
+            return { jogadorId: uid, jogadorNome: u?.globalName ?? u?.username ?? "Jogador", chave: resto.join(": "), chaveTipo: tipo, ganhou: ganhou.includes(uid) };
+        });
+        const avisos: string[] = [];
+        const resta = f.timer && !f.timer.parado ? fimDoPrazo(f) - Date.now() : 0;
+        if (resta > 0) avisos.push(`Ainda no prazo, faltam ${mmss(resta)}`);
+        if (ganhou.length && !opcoes.some(o => o.ganhou)) avisos.push("Quem ganhou ainda não mandou a chave");
+        if (f.golpe?.length && !f.golpeOculto) avisos.push("Tem jogador marcado como golpe");
+        if (f.reembolso) avisos.push("Pediram reembolso");
+        return { fila: { canal: id, nome: canal.name }, valorCents: Math.round((valorNumDoCanal(canal.name) ?? 0) * 100), opcoes, escolhido: opcoes.findIndex(o => o.ganhou), avisos };
+    });
+}
+function botaoPagarFilas(): HTMLElement {
+    const b = el("span", "pm-logbt", "pagar");
+    b.title = "Escolher filas e pagar com a carteira";
+    b.onclick = ev => { ev.stopPropagation(); pagarFilas(ambiente, filasParaPagar()).catch(e => log("erro ao pagar filas", e)); };
+    return b;
 }
 
 /** sem a conta conectada, este PC não recebe o painel dela (o ✕ esconde para sempre) */
