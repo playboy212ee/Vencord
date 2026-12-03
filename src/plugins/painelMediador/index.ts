@@ -198,7 +198,7 @@ const settings = definePluginSettings({
     },
     atalhosRespostas: {
         type: OptionType.BOOLEAN,
-        description: "Atalhos Alt+1 ... Alt+9 enviam a resposta rápida daquela posição",
+        description: "Na fila, digitar só o número (1, 2, 3...) e Enter envia a resposta rápida daquela posição",
         default: true
     },
     botaoQr: {
@@ -2195,17 +2195,13 @@ async function enviarResposta(r: Resposta, channelId = SelectedChannelStore.getC
     }
 }
 
-/** Alt+1 ... Alt+9 manda a resposta daquela posição no canal aberto */
-function atalhoRespostas(ev: KeyboardEvent) {
+/** mensagem só com o número ("1" + Enter), em fila ou ticket: sai a resposta daquela posição. "10 min" vai normal */
+function trocarNumero(channelId: string, msg: { content: string; }) {
     if (!settings.store.respostasRapidas || !settings.store.atalhosRespostas) return;
-    if (!ev.altKey || ev.ctrlKey || ev.shiftKey || ev.metaKey || ev.repeat) return;
-    const n = /^Digit([1-9])$/.exec(ev.code)?.[1];
-    if (!n) return;
-    const r = respostas[+n - 1];
-    if (!r) return;
-    ev.preventDefault();
-    ev.stopPropagation();
-    enviarResposta(r);
+    const n = /^\s*([1-9]\d?)\s*$/.exec(msg.content)?.[1];
+    const r = n && respostas[+n - 1];
+    const canal: any = ChannelStore.getChannel(channelId);
+    if (r && canal?.guild_id && (ehFila(canal) || ehTopico(canal))) msg.content = r.texto;
 }
 
 function fecharRapidas() {
@@ -2288,7 +2284,7 @@ function abrirRapidas(channelId: string, ancora: DOMRect) {
             const bt = el("button", "pm-rap-frase");
             bt.append(el("span", "pm-rap-nome", rotuloResposta(r)));
             if (r.nome) bt.append(el("span", "pm-rap-prev", textoLegivel(r.texto)));
-            if (i < 9 && settings.store.atalhosRespostas) bt.append(el("kbd", "pm-rap-kbd", `Alt+${i + 1}`));
+            if (settings.store.atalhosRespostas) bt.append(el("kbd", "pm-rap-kbd", String(i + 1)));
             bt.title = `${textoLegivel(r.texto)}\n\nClique: enviar · Botão direito: colocar na caixa para editar antes`;
             bt.onclick = async () => {
                 if (await enviarResposta(r, channelId)) fecharRapidas();
@@ -2331,7 +2327,7 @@ function abrirRapidas(channelId: string, ancora: DOMRect) {
     };
     rodape.append(nova);
     const dica = el("div", "pm-rap-dica",
-        settings.store.atalhosRespostas ? "Clique envia · botão direito põe na caixa · Alt+1…9 envia de qualquer lugar" : "Clique envia · botão direito põe na caixa");
+        settings.store.atalhosRespostas ? "Clique envia · botão direito põe na caixa · na fila, digite o número e Enter" : "Clique envia · botão direito põe na caixa");
 
     caixa.append(topo, lista, rodape, dica);
     document.body.append(caixa);
@@ -2364,8 +2360,8 @@ function caixaRespostas() {
     respostas.forEach((r, i) => {
         const bt = el("button", "pm-rap-chip");
         bt.append(el("span", "pm-rap-chip-txt", rotuloResposta(r)));
-        if (i < 9 && settings.store.atalhosRespostas) bt.append(el("span", "pm-rap-chip-n", String(i + 1)));
-        bt.title = `${textoLegivel(r.texto)}\n\nClique: enviar no canal aberto · Botão direito: pôr na caixa${i < 9 ? ` · Alt+${i + 1}` : ""}`;
+        if (settings.store.atalhosRespostas) bt.append(el("span", "pm-rap-chip-n", String(i + 1)));
+        bt.title = `${textoLegivel(r.texto)}\n\nClique: enviar no canal aberto · Botão direito: pôr na caixa${settings.store.atalhosRespostas ? ` · Ou digite ${i + 1} e Enter na fila` : ""}`;
         bt.onclick = async () => {
             bt.classList.remove("pm-ok", "pm-erro");
             const ok = await enviarResposta(r);
@@ -2702,6 +2698,8 @@ export default definePlugin({
     enabledByDefault: true,
     settings,
 
+    onBeforeMessageSend: seguro("resposta pelo número", trocarNumero),
+
     // botão direito no jogador (nome, avatar ou perfil) -> Marcar como golpe
     contextMenus: {
         "user-context": menuGolpe,
@@ -2775,7 +2773,6 @@ export default definePlugin({
         document.head.append(estiloCores);
         aplicarCores();
         document.addEventListener("keydown", atalhoResumo);
-        document.addEventListener("keydown", atalhoRespostas, true);
 
         raiz = el("div") as HTMLDivElement;
         raiz.id = "pm-raiz";
@@ -2811,7 +2808,6 @@ export default definePlugin({
         popupAlerta = null;
         fecharResumo();
         document.removeEventListener("keydown", atalhoResumo);
-        document.removeEventListener("keydown", atalhoRespostas, true);
         estiloCores?.remove();
         estiloCores = null;
         if (conferidorPix) clearInterval(conferidorPix);
