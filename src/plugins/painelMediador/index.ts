@@ -611,7 +611,7 @@ function valorDoCanal(nome: string): string {
 }
 
 // textos que o bot manda em canal de fila (se aparecer, o canal é fila mesmo sem valor no nome)
-const BOT_FILA_RE = /pagamento confirmado|valor da fila|chave pix|call (j[aá] )?criada|a sala foi criada|sala liberada|fila fechada|partida iniciando|vencedor definido|jogadores confirmados/;
+const BOT_FILA_RE = /pagamento confirmado|valor da fila|chave pix|call (j[aá] )?criada|a sala foi criada|sala criada|partida confirmada|o vencedor recebe|sala liberada|fila fechada|partida iniciando|vencedor definido|jogadores confirmados/;
 
 /** canal de conversa/comando: nunca é fila, mesmo se um bot mandar coisa de fila ali */
 function canalNaoFila(canal: any): boolean {
@@ -622,12 +622,16 @@ function canalNaoFila(canal: any): boolean {
 // nome de fila: "2-00-822", "pagar-2 00-945" (valor + número da partida no fim)
 const FILA_NOME_RE = /\d+\D{1,3}\d{2}\D{1,3}\d+\D*$/;
 
+// só o valor da aposta, sem número de partida: "💵 2,00", "R$ 10,00"
+const SO_VALOR_RE = /^[^\p{L}\p{N}]*(r\$)?\s*\d{1,4}[.,-]\d{2}[^\p{L}\p{N}]*$/u;
+
 /** o nome do canal tem cara de fila? ("sua-partida-aqui" e "2-win-7-no-px20-00h" não) */
 function nomeDeFila(nome: string): boolean {
     nome = nome.toLowerCase();
     if (lista(settings.store.ticketPalavras).some(p => nome.includes(p))) return false;
     const temNumero = /\d{2,}\D*$/.test(nome); // termina com o número da partida
     return FILA_NOME_RE.test(nome)
+        || SO_VALOR_RE.test(nome)
         || (temNumero && ["pagar", "partida", ...lista(settings.store.filaPalavras)].some(p => nome.includes(p)))
         || /^\W*fila\b.*\d+\W*$/u.test(nome); // "fila • (Full Ump Xm8)-266" (não pega fila-de-controle)
 }
@@ -1347,7 +1351,7 @@ function calcularAvisos(): Aviso[] {
         const outroServidor = canal.guild_id && canal.guild_id !== guildAberta ? GuildStore.getGuild(canal.guild_id)?.name : undefined;
         const base = { channelId: id, guildId: canal.guild_id, titulo: nomeCurto(canal.name), servidor: outroServidor, nomeCompleto: canal.name };
         const valor = valorNumDoCanal(canal.name);
-        const num = canal.name.match(/(\d+)\D*$/)?.[1];
+        const num = SO_VALOR_RE.test(canal.name.toLowerCase()) ? undefined : canal.name.match(/(\d+)\D*$/)?.[1];
         const tituloValor = valor ? `R$ ${reais(valor)}${num ? ` · ${num}` : ""}` : base.titulo;
 
         if (s.avisoPagar && f.timer && !f.timer.parado && !f.pago) {
