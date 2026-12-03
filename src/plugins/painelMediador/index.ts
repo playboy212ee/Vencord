@@ -1034,7 +1034,7 @@ function desfazerPago(channelId: string) {
 }
 
 /* ================= carteira ================= */
-const SERVIDOR_CARTEIRA = "1558610788317536277"; // Vegas Sistemas: onde se usa o /conectar
+const CANAL_CONECTAR = ["1558610788317536277", "1578104253753462945"] as const; // Vegas Sistemas, 🔗・conectar-plugin
 const Native = VencordNative.pluginHelpers.PainelMediador as PluginNative<typeof import("./native")>;
 const minhaConta = () => UserStore.getCurrentUser()?.id ?? "";
 
@@ -1062,7 +1062,10 @@ const ambiente: Ambiente = {
     },
     conferirCodigo: () => Native.carteiraConferirCodigo(minhaConta()),
     sair: () => Native.carteiraSair(minhaConta()),
-    abrirServidor: () => NavigationRouter.transitionTo(`/channels/${SERVIDOR_CARTEIRA}`),
+    abrirServidor() {
+        document.querySelectorAll(".pmc-fundo").forEach(e => e.remove());
+        irPara(...CANAL_CONECTAR);
+    },
     mandarComprovante(arquivo, canalId) {
         const canal: any = ChannelStore.getChannel(canalId ?? "") ?? ChannelStore.getChannel(SelectedChannelStore.getChannelId());
         if (!canal) return;

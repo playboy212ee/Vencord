@@ -16,7 +16,7 @@ export interface Ambiente {
     pedirCodigo(): Promise<{ codigo: string; }>;
     conferirCodigo(): Promise<string>;
     sair(): Promise<void>;
-    abrirServidor(): void;                                  // servidor onde se usa o /conectar
+    abrirServidor(): void;                                  // fecha as janelas e vai para o canal de conectar
     mandarComprovante?(arquivo: File, canal: string | null): void;
     aoAceitar?(p: Pagamento): void;                         // Pix aceito pela carteira (pode ainda estar saindo)
     log(msg: string, e?: unknown): void;
@@ -158,7 +158,10 @@ function botoesComprovante(amb: Ambiente, p: Pagamento) {
 }
 
 /* ================= conectar ================= */
-function telaConectar(amb: Ambiente, aberta: () => boolean, pronto: () => void) {
+let espera = 0; // só o último código pedido continua sendo acompanhado
+
+/** "pronto" = a janela ainda está aberta; "reabrir" = fechou para ir digitar o código no Discord */
+function telaConectar(amb: Ambiente, aberta: () => boolean, pronto: () => void, reabrir: () => void) {
     const corpo = el("div", "pmc-conectar");
     const erro = el("div", "pmc-erro");
     const bt = botao("Conectar minha carteira", "pmc-pri", b => ocupado(b, "Gerando código…", async () => {
@@ -166,22 +169,24 @@ function telaConectar(amb: Ambiente, aberta: () => boolean, pronto: () => void) 
         try {
             const { codigo } = await amb.pedirCodigo();
             const cod = `${codigo.slice(0, 3)}-${codigo.slice(3)}`;
-            const estado = el("div", "pmc-sub", "Esperando você confirmar no Discord…");
             corpo.replaceChildren(
-                el("p", "", "No servidor Vegas Sistemas, digite este comando:"),
-                el("div", "pmc-codigo", `/conectar ${cod}`),
-                el("div", "pmc-linha", botao("Copiar código", "pmc-sec", c => { navigator.clipboard.writeText(cod); c.textContent = "Copiado ✓"; }),
-                    botao("Abrir o servidor", "pmc-sec", () => amb.abrirServidor())),
-                estado
+                el("p", "", "Seu código:"),
+                el("div", "pmc-codigo", cod),
+                el("p", "", "Vá no canal, toque em Conectar plugin e cole o código. A carteira abre aqui sozinha."),
+                el("div", "pmc-linha", botao("Copiar e ir para o canal", "pmc-pri", () => { navigator.clipboard.writeText(cod); amb.abrirServidor(); }))
             );
-            while (aberta()) {
-                await new Promise(r => setTimeout(r, 3000));
-                const s = await amb.conferirCodigo();
-                if (s === "ligado") return pronto();
-                if (s !== "aguardando") { corpo.replaceChildren(el("p", "", "O código venceu."), bt); return; }
-            }
+            acompanhar(++espera);
         } catch (e) { erro.textContent = msgErro(e); }
     }));
+    const acompanhar = async (minha: number) => {
+        while (minha === espera) {
+            await new Promise(r => setTimeout(r, 2500));
+            const s = await amb.conferirCodigo().catch(() => "aguardando");
+            if (minha !== espera) return;
+            if (s === "ligado") { espera++; return aberta() ? pronto() : reabrir(); }
+            if (s !== "aguardando") { if (aberta()) corpo.replaceChildren(el("p", "", "O código venceu."), bt); return; }
+        }
+    };
     corpo.append(el("p", "", "A carteira é ligada à sua conta do Discord: o mesmo saldo em qualquer computador."), bt, erro);
     return corpo;
 }
@@ -195,7 +200,7 @@ export async function confirmarPix(amb: Ambiente, tipo: "PAGAR" | "REEMBOLSO", f
 
     const mostrar = async () => {
         corpo.replaceChildren(el("div", "pmc-sub", "Carregando o saldo…"));
-        if (!await amb.ligada()) { corpo.replaceChildren(telaConectar(amb, j.aberta, mostrar)); return; }
+        if (!await amb.ligada()) { corpo.replaceChildren(telaConectar(amb, j.aberta, mostrar, () => confirmarPix(amb, tipo, fila, itens))); return; }
         let me: any;
         try { me = await amb.api("GET", "/api/me"); } catch (e) {
             corpo.replaceChildren(el("div", "pmc-erro", msgErro(e)), botao("Tentar de novo", "pmc-sec", mostrar));
@@ -297,7 +302,7 @@ export async function abrirCarteira(amb: Ambiente, op: { aba?: Aba; fila?: Fila 
         nav.replaceChildren();
         corpo.replaceChildren(el("div", "pmc-sub", "Carregando…"));
         try {
-            if (!await amb.ligada()) { corpo.replaceChildren(telaConectar(amb, atual, () => mostrar("inicio"))); return; }
+            if (!await amb.ligada()) { corpo.replaceChildren(telaConectar(amb, atual, () => mostrar("inicio"), () => abrirCarteira(amb, op))); return; }
             nav.replaceChildren(...ABAS.map(([k, t]) => botao(t, k === aba ? "pmc-aba pmc-ativa" : "pmc-aba", () => mostrar(k))));
             const conteudo = await TELAS[aba](atual);
             if (atual()) corpo.replaceChildren(conteudo);
@@ -467,5 +472,5 @@ export const CARTEIRA_CSS = `
 .pmc-st-pago { color: #4ade80; } .pmc-st-falhou, .pmc-st-cancelado { color: #ff9a9f; } .pmc-st-and { color: #ffd98a; } .pmc-st-devolvido { color: #a5b4fc; }
 .pmc-depo { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 16px 0; }
 .pmc-qr { width: 220px; height: 220px; border-radius: 10px; background: #fff; image-rendering: pixelated; }
-.pmc-codigo { font: 700 20px var(--font-code, Consolas, monospace); background: #0f0d15; border: 1px solid #3b354c; border-radius: 9px; padding: 14px; text-align: center; user-select: all; }
+.pmc-codigo { font: 700 20px var(--font-code, Consolas, monospace); background: #0f0d15; border: 1px solid #3b354c; border-radius: 9px; padding: 14px; text-align: center; user-select: all; margin-bottom: 12px; }
 `;

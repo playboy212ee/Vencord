@@ -53,7 +53,7 @@ async function chamar(metodo: string, caminho: string, corpo?: unknown, token?: 
 }
 
 export async function carteiraLigada(_: IpcMainInvokeEvent, conta: string): Promise<boolean> {
-    return contaValida(conta) && !!await tokenDe(conta);
+    return contaValida(conta) && await conferir(conta) === "ligado";
 }
 
 /** pede um código para ligar este computador na carteira dessa conta */
@@ -66,17 +66,26 @@ export async function carteiraPedirCodigo(_: IpcMainInvokeEvent, conta: string):
     return { status: 200, json: { codigo: r.json.codigo, expira: r.json.expira } };
 }
 
-/** o código já foi confirmado no Discord? se sim, guarda o login */
+const conferindo: Record<string, Promise<string> | undefined> = {};
+
+/** o código já foi confirmado no Discord? se sim, guarda o login (o servidor só entrega uma vez, então uma consulta por vez) */
+function conferir(conta: string): Promise<string> {
+    return conferindo[conta] ??= (async () => {
+        if (await tokenDe(conta)) return "ligado";
+        if (!pedidos[conta]) return "invalido";
+        const r = await chamar("GET", `/api/vincular/${encodeURIComponent(pedidos[conta])}`);
+        if (r.status !== 200) return "aguardando";
+        if (r.json?.status === "ligado" && r.json.token) {
+            (await lerLogins())[conta] = safeStorage.encryptString(r.json.token).toString("base64");
+            await gravarLogins();
+        }
+        if (r.json?.status !== "aguardando") delete pedidos[conta];
+        return r.json?.status ?? "invalido";
+    })().finally(() => { delete conferindo[conta]; });
+}
+
 export async function carteiraConferirCodigo(_: IpcMainInvokeEvent, conta: string): Promise<string> {
-    if (!contaValida(conta) || !pedidos[conta]) return "invalido";
-    const r = await chamar("GET", `/api/vincular/${encodeURIComponent(pedidos[conta])}`);
-    if (r.status !== 200) return "aguardando";
-    if (r.json?.status === "ligado" && r.json.token) {
-        (await lerLogins())[conta] = safeStorage.encryptString(r.json.token).toString("base64");
-        await gravarLogins();
-        delete pedidos[conta];
-    }
-    return r.json?.status ?? "invalido";
+    return contaValida(conta) ? conferir(conta) : "invalido";
 }
 
 /** chamada comum da carteira; só caminhos /api/ do nosso servidor */
