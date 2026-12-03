@@ -21,9 +21,9 @@ import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
 import { insertTextIntoChatInputBox, sendMessage } from "@utils/discord";
 import definePlugin, { IconComponent, OptionType, PluginNative } from "@utils/types";
-import { abrirCarteira, type Ambiente, CARTEIRA_CSS, confirmarPix, dinheiro, ErroApi, FINAIS, type Pagamento } from "./carteiraJanela";
+import { abrirCarteira, type Ambiente, CARTEIRA_CSS, confirmarPix, dinheiro, ErroApi, FINAIS, type Pagamento, verPix } from "./carteiraJanela";
 import { abrirJanelaQr, type Chave, fecharQr, lerValor, QR_CSS, reais } from "./qrJanela";
-import { ChannelStore, DraftType, GuildMemberStore, GuildStore, Menu, NavigationRouter, React, SelectedChannelStore, SelectedGuildStore, UploadHandler, UserStore } from "@webpack/common";
+import { ChannelStore, DraftType, GuildMemberStore, GuildStore, Menu, NavigationRouter, React, SelectedChannelStore, SelectedGuildStore, showToast, UploadHandler, UserStore } from "@webpack/common";
 
 const TAG = "[PainelMediador]";
 const STORE_KEY = "PainelMediador_analises";
@@ -336,7 +336,7 @@ interface Fila {
     timer?: { inicio: number; autor: string; parado?: number; motivo?: string; liberado?: number; };
     vencedor?: { ids: string[]; nome?: string; em: number; };   // "Vencedor definido!" do bot
     rvPor?: string;                                  // quem pediu o RV que vale
-    pago?: { em: number; valor?: number; pix?: string; saindo?: boolean; timer?: boolean; };          // você marcou como pago
+    pago?: { em: number; valor?: number; pix?: string; saindo?: boolean; timer?: boolean; conta?: string; };          // você marcou como pago
     ultima?: number;                                 // última mensagem no canal
     bug?: number;                                    // "bugou", "sala bugada"...
     cancelar?: number;                               // pedido de cancelar
@@ -1036,6 +1036,7 @@ function desfazerPago(channelId: string) {
 /* ================= carteira ================= */
 const CANAL_CONECTAR = ["1558610788317536277", "1578104253753462945"] as const; // Vegas Sistemas, 🔗・conectar-plugin
 const Native = VencordNative.pluginHelpers.PainelMediador as PluginNative<typeof import("./native")>;
+const ENVIANDO = "enviando"; // confirmado, ainda sem resposta do servidor
 const minhaConta = () => UserStore.getCurrentUser()?.id ?? "";
 
 /** Pix da carteira que ainda não terminaram, ou que terminaram e você ainda não viu */
@@ -1048,7 +1049,8 @@ const ambiente: Ambiente = {
         if (!Native?.carteiraApi) throw new ErroApi("REINICIAR", "Feche o Discord pelo ícone perto do relógio e abra de novo para usar a carteira.");
         const r = await Native.carteiraApi(minhaConta(), metodo, caminho, corpo);
         if (r.status === 0) throw new ErroApi("SEM_RESPOSTA", "Sem resposta do servidor da carteira. Confira a internet e tente de novo.");
-        if (r.status >= 400) throw new ErroApi(r.json?.erro?.code ?? `HTTP_${r.status}`, r.json?.erro?.mensagem ?? `O servidor da carteira respondeu ${r.status}.`);
+        // erro interno ou do caminho até o servidor: não dá para saber se o pedido foi feito
+        if (r.status >= 400) throw new ErroApi(r.status >= 500 || !r.json?.erro ? "SEM_RESPOSTA" : r.json.erro.code, r.json?.erro?.mensagem ?? `O servidor da carteira respondeu ${r.status}.`);
         return r.json;
     },
     async ligada() {
@@ -1074,6 +1076,8 @@ const ambiente: Ambiente = {
         // só anexa na caixa de mensagem; quem envia é você
         setTimeout(() => UploadHandler.promptToUpload([arquivo], canal, DraftType.ChannelMessage), 500);
     },
+    aoEnviar: (f, valor) => { if (marcarPago(f.canal, valor / 100, ENVIANDO, true)) { filas[f.canal].pago!.conta = minhaConta(); salvarFilas(); } },
+    aoFalhar: f => { if (filas[f.canal]?.pago?.pix === ENVIANDO) desfazerPago(f.canal); },
     aoAceitar: p => registrarPix(p),
     log
 };
@@ -1088,7 +1092,29 @@ function registrarPix(p: Pagamento) {
         };
         salvarPix();
     }
-    if (p.fila_canal && !reembolso) marcarPago(p.fila_canal, p.valor_cents / 100, p.id, !terminou);
+    if (!p.fila_canal || reembolso) return;
+    const pago = filas[p.fila_canal]?.pago;
+    if (pago?.pix === ENVIANDO) {
+        const h = historico.pagos.find(x => x.channelId === p.fila_canal && x.em === pago.em);
+        if (h) h.pix = p.id;
+        Object.assign(pago, { pix: p.id, saindo: !terminou });
+        salvarHistorico(); salvarFilas(); atualizar();
+    } else marcarPago(p.fila_canal, p.valor_cents / 100, p.id, !terminou);
+}
+
+/** sem resposta, ou o Discord fechou no meio do envio: pergunta ao servidor se o Pix existe */
+async function recuperarEnvios() {
+    for (const [canal, f] of Object.entries(filas)) {
+        if (f.pago?.pix !== ENVIANDO || f.pago.conta !== minhaConta() || Date.now() - f.pago.em < 60_000) continue;
+        const { em } = f.pago;
+        const ps: Pagamento[] | null = await ambiente.api("GET", `/api/pagamentos?fila=${canal}`).catch(() => null);
+        if (!ps || filas[canal]?.pago?.pix !== ENVIANDO) continue; // sem resposta: tenta depois, sem liberar pagar de novo
+        const p = ps.find(x => x.tipo === "PAGAR" && x.status !== "FALHOU" && x.status !== "CANCELADO"
+            && (x.fila_nome === f.nome || new Date(x.criado).getTime() > em - 10 * 60_000)); // o canal pode ter mudado de nome
+        if (p) { registrarPix(p); continue; }
+        desfazerPago(canal);
+        showToast({ text: `O Pix de ${f.nome} não foi enviado. Pague de novo.`, variant: "critical" });
+    }
 }
 
 /** resultado final de um Pix: confirma ou desfaz o "pago" da fila, mesmo horas depois */
@@ -1098,8 +1124,7 @@ function terminarPix(id: string, status: string) {
     const f = filas[x.canal];
     if (status === "PAGO") {
         if (f?.pago?.pix === id) { f.pago.saindo = false; salvarFilas(); }
-        // rápido: você viu na hora, não precisa de aviso
-        if (Date.now() - x.inicio < 90_000) delete pixCarteira[id]; else Object.assign(x, { fim: status, fimEm: Date.now() });
+        Object.assign(x, { fim: status, fimEm: Date.now() });
     } else {
         if (f?.pago?.pix === id) desfazerPago(x.canal);
         historico.pagos = historico.pagos.filter(p => p.pix !== id);
@@ -1111,14 +1136,21 @@ function terminarPix(id: string, status: string) {
 }
 
 let conferidorPix: ReturnType<typeof setInterval> | null = null;
+const ultimaConsulta: Record<string, number> = {};
 let conferindoPix = false;
 async function conferirPix() {
     if (conferindoPix) return;
     conferindoPix = true;
     try {
         for (const [id, x] of Object.entries(pixCarteira)) {
+            // pago e já mostrado há 10 min: o aviso sai sozinho (o comprovante continua na carteira)
+            if (x.fim === "PAGO" && Date.now() - x.fimEm! > 10 * 60_000 && x.fimEm! - x.inicio < 5 * 60_000) { delete pixCarteira[id]; salvarPix(); continue; }
             if (x.fim || x.conta !== minhaConta()) continue;
-            const p: Pagamento | null = await ambiente.api("GET", `/api/pagamentos/${id}`).catch(() => null);
+            // rápido nos primeiros 2 minutos, depois a cada 30 s
+            const novo = Date.now() - x.inicio < 2 * 60_000;
+            if (!novo && Date.now() - (ultimaConsulta[id] ?? 0) < 30_000) continue;
+            ultimaConsulta[id] = Date.now();
+            const p: Pagamento | null = await (novo ? ambiente.api("POST", `/api/pagamentos/${id}/atualizar`, {}) : ambiente.api("GET", `/api/pagamentos/${id}`)).catch(() => null);
             if (p && FINAIS.includes(p.status)) terminarPix(id, p.status);
         }
     } finally { conferindoPix = false; }
@@ -1164,8 +1196,9 @@ function etiquetasDoCanal(id: string): Etiqueta[] {
 
         if (f.pago) {
             if (s.tagPago) out.push({
-                k: "pago", txt: f.pago.saindo ? "PIX SAINDO" : "PAGO ✓", cls: "pm-tag-pago",
-                dica: `Marcado como pago às ${hora(f.pago.em)}${f.pago.valor ? ` (R$ ${reais(f.pago.valor)})` : ""} · botão direito desfaz`
+                k: "pago", txt: f.pago.saindo ? "PAGANDO" : "PAGO ✓", cls: f.pago.saindo ? "pm-tag-pago pm-tag-pagando" : "pm-tag-pago",
+                dica: f.pago.saindo ? "Pix da carteira saindo. Vira PAGO sozinho"
+                    : `${f.pago.pix ? "Pago pela carteira" : "Marcado como pago"} às ${hora(f.pago.em)}${f.pago.valor ? ` (R$ ${reais(f.pago.valor)})` : ""}${f.pago.pix ? "" : " · botão direito desfaz"}`
             });
         } else if (f.timer && !f.timer.parado && s.tagPagar) {
             const resta = fimDoPrazo(f) - Date.now();
@@ -1437,6 +1470,11 @@ function caixasAvisos(avisos: Aviso[]): HTMLElement[] {
                 const entrar = el("button", "pm-av-pago", "Entrar");
                 entrar.onclick = () => { abrirLink(a.link!); marcarEntrou(a.channelId); };
                 bts.append(entrar);
+            }
+            if (tipo === "pix") {
+                const ver = el("button", "pm-av-pago", a.texto === "Pix concluído" ? "Comprovante" : "Ver");
+                ver.onclick = () => verPix(ambiente, a.id.slice(4)).catch(e => log("erro ao abrir Pix", e));
+                bts.append(ver);
             }
             const lido = el("button", "pm-av-lido", "Lido");
             lido.onclick = () => marcarLido(a);
@@ -2206,6 +2244,7 @@ const CSS = `
 .pm-tag-pagar { background: #23a55a; color: #fff; }
 .pm-tag-pago { background: #2b2d31; color: #b5bac1; border-color: #4e5058; }
 .pm-tag-pix { background: #00a8fc; color: #000; }
+.pm-tag-pagando { background: #7c3aed; color: #fff; border-color: #a78bfa; animation: pm-pisca 1.2s infinite; }
 .pm-tag-reembolso { background: #c03537; color: #fff; }
 .pm-tag-duvida { background: #5865f2; color: #fff; }
 .pm-tag-rv { background: #3ba55c; color: #fff; }
@@ -2481,7 +2520,10 @@ export default definePlugin({
 
         verificador = setInterval(verificarCanais, 60_000);
         setTimeout(verificarCanais, 5000);
-        conferidorPix = setInterval(() => { if (Object.keys(pixCarteira).length) conferirPix().catch(e => log("erro ao conferir Pix", e)); }, 20_000);
+        conferidorPix = setInterval(() => {
+            if (Object.keys(pixCarteira).length) conferirPix().catch(e => log("erro ao conferir Pix", e));
+            recuperarEnvios().catch(e => log("erro ao recuperar envio", e));
+        }, 4_000);
         // contagem do prazo: atualiza as etiquetas a cada segundo enquanto tiver prazo rodando
         // a cada segundo: contagem do prazo e o "!" de fila sem resposta
         relogio = setInterval(seguro("relógio", () => {

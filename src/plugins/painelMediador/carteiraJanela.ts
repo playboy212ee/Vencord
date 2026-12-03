@@ -18,11 +18,14 @@ export interface Ambiente {
     sair(): Promise<void>;
     abrirServidor(): void;                                  // fecha as janelas e vai para o canal de conectar
     mandarComprovante?(arquivo: File, canal: string | null): void;
+    aoEnviar?(fila: Fila, valorCents: number): void;        // confirmou: a janela fecha e o canal mostra PAGANDO
+    aoFalhar?(fila: Fila): void;                            // não foi enviado: o canal volta ao normal
     aoAceitar?(p: Pagamento): void;                         // Pix aceito pela carteira (pode ainda estar saindo)
     log(msg: string, e?: unknown): void;
 }
 
 export interface Pagamento {
+    repetido?: boolean; // pedido igual a um que já existia
     id: string; tipo: string; fila_canal: string | null; fila_nome: string | null; jogador_nome: string;
     chave: string; chave_tipo: string; valor_cents: number; taxa_cents: number; status: string; motivo: string | null;
     e2e: string | null; comprovante: any; repetido_por: string | null; criado: string; finalizado: string | null; batch_id: string | null;
@@ -151,7 +154,7 @@ function botoesComprovante(amb: Ambiente, p: Pagamento) {
             setTimeout(() => { b.textContent = "Copiado ✓"; setTimeout(() => { b.textContent = "Copiar comprovante"; }, 1500); });
         } catch (e) { amb.log("erro ao copiar comprovante", e); setTimeout(() => { b.textContent = "Não deu para copiar"; }); }
     })));
-    if (amb.mandarComprovante) linha.append(botao("Pôr na fila", "pmc-sec", b => ocupado(b, "Gerando…", async () => {
+    if (amb.mandarComprovante) linha.append(botao("Anexar no chat", "pmc-sec", b => ocupado(b, "Gerando…", async () => {
         try { amb.mandarComprovante!(await gerarComprovante(p), p.fila_canal); } catch (e) { amb.log("erro no comprovante", e); }
     })));
     return linha;
@@ -192,15 +195,17 @@ function telaConectar(amb: Ambiente, aberta: () => boolean, pronto: () => void, 
 }
 
 /* ================= pagar ================= */
-/** confirmação + envio + acompanhamento; "itens" com mais de um = reembolso da fila */
-export async function confirmarPix(amb: Ambiente, tipo: "PAGAR" | "REEMBOLSO", fila: Fila | null, itens: Destino[]) {
+const naoSaiu = (p: Pagamento) => p.status === "FALHOU" || p.status === "CANCELADO";
+
+/** confirmação do Pix; "itens" com mais de um = reembolso da fila. Depois de confirmar, a janela fecha e quem acompanha é o painel */
+export async function confirmarPix(amb: Ambiente, tipo: "PAGAR" | "REEMBOLSO", fila: Fila | null, itens: Destino[], falha?: ErroApi) {
     const j = janela("pmc-pequena");
     const corpo = el("div");
     j.card.append(cabecalho(tipo === "PAGAR" ? "Pagar com a carteira" : "Reembolsar a fila", fila?.nome ?? "", j.fechar), corpo);
 
     const mostrar = async () => {
         corpo.replaceChildren(el("div", "pmc-sub", "Carregando o saldo…"));
-        if (!await amb.ligada()) { corpo.replaceChildren(telaConectar(amb, j.aberta, mostrar, () => confirmarPix(amb, tipo, fila, itens))); return; }
+        if (!await amb.ligada()) { corpo.replaceChildren(telaConectar(amb, j.aberta, mostrar, () => confirmarPix(amb, tipo, fila, itens, falha))); return; }
         let me: any;
         try { me = await amb.api("GET", "/api/me"); } catch (e) {
             corpo.replaceChildren(el("div", "pmc-erro", msgErro(e)), botao("Tentar de novo", "pmc-sec", mostrar));
@@ -209,22 +214,34 @@ export async function confirmarPix(amb: Ambiente, tipo: "PAGAR" | "REEMBOLSO", f
         const total = itens.reduce((s, i) => s + i.valorCents + me.taxaPixCents, 0);
         const falta = total - me.saldoCents;
         const erro = el("div", "pmc-erro");
-        const enviar = async (b: HTMLButtonElement, forcar: boolean) => ocupado(b, "Enviando…", async () => {
-            erro.replaceChildren();
+        const enviar = async (forcar: boolean) => {
+            j.fechar();
+            const naFila = tipo === "PAGAR" ? fila : null;
+            if (naFila) amb.aoEnviar?.(naFila, itens[0].valorCents);
             try {
                 const r: Pagamento[] = await amb.api("POST", tipo === "PAGAR" ? "/api/pix" : "/api/reembolso",
                     tipo === "PAGAR" ? { fila, item: itens[0], forcar } : { fila, itens, forcar });
-                acompanhar(r);
-            } catch (e: any) {
-                if (e?.code === "SEM_RESPOSTA") {
-                    // não dá para saber se chegou; repetir é seguro (o servidor reconhece o mesmo pedido)
-                    erro.replaceChildren("Sem resposta do servidor. Toque em Confirmar de novo: se o Pix já tiver saído, ele não sai duas vezes.");
-                } else {
-                    erro.replaceChildren(msgErro(e));
-                    if (e?.code === "FILA_JA_PAGA" || e?.code === "REPETIDO") erro.append(botao("Pagar mesmo assim", "pmc-perigo", x => enviar(x, true)));
-                }
+                const recusado = r.every(naoSaiu);
+                if (recusado && naFila) amb.aoFalhar?.(naFila);
+                r.filter(p => !naoSaiu(p)).forEach(p => amb.aoAceitar?.(p));
+                const antigo = r.some(p => p.repetido);
+                if (antigo || r.some(naoSaiu)) mostrarPix(amb, r, antigo ? `Este Pix já tinha sido pedido em ${quando(r[0].criado)}. Não foi enviado de novo.` : "");
+            } catch (e) {
+                if (!(e instanceof ErroApi)) amb.log("erro ao pagar", e);
+                // sem resposta: o Pix pode ter saído. O canal continua em PAGANDO até o painel confirmar com o servidor
+                if (naFila && (!(e instanceof ErroApi) || e.code === "SEM_RESPOSTA")) return;
+                // "já paga": também quem decide é a conferência com o servidor
+                if (naFila && (e as ErroApi).code !== "FILA_JA_PAGA") amb.aoFalhar?.(naFila);
+                confirmarPix(amb, tipo, fila, itens, e instanceof ErroApi ? e : new ErroApi("ERRO", msgErro(e)));
             }
-        });
+        };
+        if (falha) {
+            // sem resposta: não dá para saber se chegou; repetir é seguro (o servidor reconhece o mesmo pedido)
+            erro.append(falha.code === "SEM_RESPOSTA"
+                ? "Sem resposta do servidor. Toque em Confirmar de novo: se o Pix já tiver saído, ele não sai duas vezes."
+                : falha.message);
+            if (falha.code === "FILA_JA_PAGA" || falha.code === "REPETIDO") erro.append(botao("Pagar mesmo assim", "pmc-perigo", () => enviar(true)));
+        }
         corpo.replaceChildren(
             ...itens.map(i => el("div", "pmc-destino", el("div", "", el("b", "", i.jogadorNome), el("div", "pmc-sub", `${i.chaveTipo ?? "chave"} ${i.chave}`)), el("b", "pmc-num", dinheiro(i.valorCents)))),
             el("dl", "pmc-conta",
@@ -234,30 +251,22 @@ export async function confirmarPix(amb: Ambiente, tipo: "PAGAR" | "REEMBOLSO", f
             erro,
             falta > 0
                 ? el("div", "pmc-linha", el("div", "pmc-erro", `Faltam ${dinheiro(falta)}.`), botao("Depositar", "pmc-pri", () => { j.fechar(); abrirCarteira(amb); }))
-                : el("div", "pmc-linha", botao("Cancelar", "pmc-sec", j.fechar), botao("Confirmar Pix", "pmc-pri", b => enviar(b, false)))
+                : el("div", "pmc-linha", botao("Cancelar", "pmc-sec", j.fechar), botao("Confirmar Pix", "pmc-pri", () => enviar(false)))
         );
     };
 
-    const acompanhar = async (ps: Pagamento[]) => {
-        // pedido igual a um antigo: o servidor devolve o Pix que já existia, não manda outro
-        // (um Pix novo nunca volta já pago na primeira resposta)
-        const antigo = ps.some(p => p.status === "PAGO" || Date.now() - new Date(p.criado).getTime() > 3 * 60_000);
-        ps.forEach(p => { if (p.status !== "FALHOU" && p.status !== "CANCELADO") amb.aoAceitar?.(p); });
-        for (let n = 0; ; n++) {
-            const acabou = ps.every(p => FINAIS.includes(p.status) || p.status === "REVISAR");
-            corpo.replaceChildren(
-                antigo && el("div", "pmc-aviso", `Este Pix já tinha sido feito em ${quando(ps[0].criado)}. Nada foi enviado agora.`) || "",
-                ...ps.map(p => linhaPix(amb, p, true)),
-                !acabou && el("div", "pmc-sub", n < 20 ? "Pix saindo…" : "Está demorando. Pode fechar: o valor fica reservado e o painel avisa quando terminar.") || "",
-                el("div", "pmc-linha", botao("Fechar", "pmc-sec", j.fechar))
-            );
-            if (acabou || n >= 20) return;
-            await new Promise(r => setTimeout(r, 3000));
-            if (!j.aberta()) return;
-            ps = await Promise.all(ps.map(p => FINAIS.includes(p.status) ? p : amb.api("POST", `/api/pagamentos/${p.id}/atualizar`, {}).then(x => x ?? p, () => p)));
-        }
-    };
     await mostrar();
+}
+
+/** janela com o resultado: motivo da falha ou comprovante */
+function mostrarPix(amb: Ambiente, ps: Pagamento[], aviso = "") {
+    const j = janela("pmc-pequena");
+    j.card.append(cabecalho("Pix da carteira", ps[0]?.fila_nome ?? "", j.fechar));
+    if (aviso) j.card.append(el("div", "pmc-aviso", aviso));
+    j.card.append(...ps.map(p => linhaPix(amb, p, true)), el("div", "pmc-linha", botao("Fechar", "pmc-sec", j.fechar)));
+}
+export async function verPix(amb: Ambiente, id: string) {
+    mostrarPix(amb, [await amb.api("GET", `/api/pagamentos/${id}`)]);
 }
 
 function linhaPix(amb: Ambiente, p: Pagamento, aberto = false, recarregar?: () => void) {
@@ -380,12 +389,13 @@ export async function abrirCarteira(amb: Ambiente, op: { aba?: Aba; fila?: Fila 
                 nome.placeholder = `Jogador ${i + 1}`; chave.placeholder = "Chave Pix"; valor.placeholder = "Valor";
                 for (const t of ["tipo", "cpf", "celular", "e-mail", "aleatória", "cnpj"]) tipo.append(new Option(t, t === "tipo" ? "" : t));
                 nome.value = pre?.jogadorNome ?? ""; chave.value = pre?.chave ?? ""; tipo.value = pre?.chaveTipo ?? "";
-                if (op.valorCents) valor.value = (op.valorCents / 100).toFixed(2).replace(".", ",");
+                // cada jogador recebe de volta o que pôs: metade da fila
+                if (op.valorCents) valor.value = (Math.floor(op.valorCents / 2) / 100).toFixed(2).replace(".", ",");
                 return { nome, chave, valor, tipo, jogadorId: pre?.jogadorId };
             });
             const erro = el("div", "pmc-erro");
             return el("div", "",
-                el("p", "", op.fila ? `Devolve o dinheiro dos jogadores de ${op.fila.nome}. Deixe uma linha em branco para reembolsar só um.` : "Abra o canal da fila antes, para o reembolso ficar ligado a ela."),
+                el("p", "", op.fila ? `Devolve metade do valor de ${op.fila.nome} para cada jogador. Deixe uma linha em branco para reembolsar só um.` : "Abra o canal da fila antes, para o reembolso ficar ligado a ela."),
                 ...linhas.map(l => el("div", "pmc-reemb", l.nome, l.valor, l.chave, l.tipo)),
                 erro,
                 botao("Revisar reembolso", "pmc-pri", () => {
