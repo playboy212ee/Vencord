@@ -24,7 +24,7 @@ import definePlugin, { IconComponent, OptionType, PluginNative } from "@utils/ty
 import { abrirCarteira, type Ambiente, CARTEIRA_CSS, confirmarPix, dinheiro, ErroApi, FINAIS, type Pagamento, verPix } from "./carteiraJanela";
 import { type Pedacos, Sincronia } from "./sincronia";
 import { abrirJanelaQr, type Chave, fecharQr, lerValor, QR_CSS, reais } from "./qrJanela";
-import { ChannelStore, DraftType, GuildMemberStore, GuildStore, Menu, NavigationRouter, React, SelectedChannelStore, SelectedGuildStore, showToast, UploadHandler, UserStore } from "@webpack/common";
+import { ChannelStore, DraftType, GuildChannelStore, GuildMemberStore, GuildStore, Menu, NavigationRouter, React, ReadStateStore, SelectedChannelStore, SelectedGuildStore, showToast, UploadHandler, UserStore } from "@webpack/common";
 
 const TAG = "[PainelMediador]";
 const STORE_KEY = "PainelMediador_analises";
@@ -1348,6 +1348,9 @@ let sinc: Sincronia | null = null;
 let contaPainel = "";                    // de qual conta é o painel que está na tela
 let sincT: ReturnType<typeof setTimeout> | null = null;
 let sincEspera = 0;
+let semLogin = false;                    // esta conta não está conectada neste PC
+const SEM_LOGIN_KEY = "PainelMediador_semLoginOculto";
+let semLoginOculto: string[] = [];
 
 /** fi:canal:partida:campo | an:canal | tk:canal | li:aviso | px:pix | pg:canal:hora | dc:hora | go:jogador | cf:respostas */
 function lerPainel(): Pedacos {
@@ -1425,6 +1428,7 @@ function novaSincronia(conta: string, base: Pedacos | null) {
         podeApagar: k => k.startsWith("fi:") ? !canalFechado(k.split(":")[1]) : valePedaco(k),
         async trocar(corpo) {
             const r = await Native.carteiraApi(conta, "POST", "/api/painel", corpo);
+            if (semLogin !== (r.status === 401)) { semLogin = r.status === 401; desenharPainel(); }
             if (r.status === 200 && Array.isArray(r.json?.mudancas)) return r.json;
             // sem carteira conectada ou sem internet: tenta de novo depois
             sincEspera = Date.now() + 15_000;
@@ -1879,11 +1883,30 @@ function ligarArrasto(r: HTMLDivElement) {
 }
 
 /* ================= painel ================= */
-type Fase = "pagar" | "analise" | "jogando" | "pagamento";
+type Fase = "pagar" | "analise" | "jogando" | "pagamento" | "aberta";
 const FASES: [Fase, string, string][] = [
     ["pagar", "para pagar", "#23a55a"], ["analise", "em análise", "#f0b232"],
-    ["jogando", "jogando", "#5865f2"], ["pagamento", "esperando pagamento", "#949ba4"]
+    ["jogando", "jogando", "#5865f2"], ["pagamento", "esperando pagamento", "#949ba4"],
+    ["aberta", "aberta", "#6d7178"]
 ];
+
+/** filas abertas que o plugin ainda não viu em nenhum PC: só pela lista de canais, sem baixar mensagem nenhuma */
+let naoVistas: { em: number; lst: { id: string; ultima: number; }[]; } = { em: 0, lst: [] };
+function filasNaoVistas() {
+    if (Date.now() - naoVistas.em < 15_000) return naoVistas.lst;
+    const lst: typeof naoVistas.lst = [];
+    for (const g of Object.keys(GuildStore.getGuilds())) {
+        for (const { channel: c } of GuildChannelStore.getSelectableChannels(g) ?? []) {
+            const nome = (c.name ?? "").toLowerCase();
+            if (!FILA_NOME_RE.test(nome) && !SO_VALOR_RE.test(nome) || !nomeDeFila(nome) || canalNaoFila(c)) continue;
+            const msg = ReadStateStore.lastMessageId(c.id) ?? c.lastMessageId;
+            const ultima = msg ? Number(BigInt(msg) >> 22n) + 1420070400000 : 0;
+            if (Date.now() - ultima < 3 * 3_600_000) lst.push({ id: c.id, ultima });
+        }
+    }
+    naoVistas = { em: Date.now(), lst };
+    return lst;
+}
 
 /** filas abertas, com movimento nas últimas 3 h e ainda não pagas */
 function filasAtivas() {
@@ -1896,6 +1919,9 @@ function filasAtivas() {
             : st ? st.status === "vencedor" ? "pagar" : "analise" : f.pixOk ? "jogando" : "pagamento";
         out.push({ id, canal: ChannelStore.getChannel(id), fase, ultima: f.ultima });
     }
+    // se der erro na lista de canais, o resto do painel continua
+    for (const { id, ultima } of seguro("filas não vistas", filasNaoVistas)() ?? [])
+        if (!filas[id]?.pago && !out.some(x => x.id === id) && !canalFechado(id)) out.push({ id, canal: ChannelStore.getChannel(id), fase: "aberta", ultima });
     return out.sort((a, b) => FASES.findIndex(x => x[0] === a.fase) - FASES.findIndex(x => x[0] === b.fase) || a.ultima - b.ultima);
 }
 function assinaturaAtivas() {
@@ -1945,6 +1971,24 @@ function caixaAtivas(): HTMLElement {
         corpo.append(item);
     }
     caixa.append(topo, ...(st.avisoAtivas ? [resumo] : []), corpo);
+    return caixa;
+}
+
+/** sem a conta conectada, este PC não recebe o painel dela (o ✕ esconde para sempre) */
+function caixaConectar(): HTMLElement {
+    const caixa = el("div", "pm-caixa pm-conectar");
+    const bt = el("button", "pm-av-pago", "Conectar");
+    bt.onclick = () => abrirMinhaCarteira();
+    const bts = el("div", "pm-av-bts");
+    bts.append(bt);
+    const x = el("span", "pm-x", "✕");
+    x.title = "Não mostrar mais nesta conta";
+    x.onclick = () => {
+        semLoginOculto.push(contaPainel);
+        DataStore.set(SEM_LOGIN_KEY, semLoginOculto).catch(e => log("erro ao salvar", e));
+        desenharPainel();
+    };
+    caixa.append(el("span", undefined, "Conecte a conta para ver aqui o mesmo painel dos outros PCs"), bts, x);
     return caixa;
 }
 
@@ -2051,7 +2095,8 @@ const desenharPainel = seguro("desenharPainel", () => {
     const avisos = calcularAvisos();
     sigAvisos = assinaturaAvisos(avisos);
     sigAtivas = assinaturaAtivas();
-    raiz.replaceChildren(...caixasAvisos(avisos), ...(sigAtivas ? [caixaAtivas()] : []), caixa);
+    raiz.replaceChildren(...caixasAvisos(avisos), ...(semLogin && settings.store.sincronizar && !semLoginOculto.includes(contaPainel) ? [caixaConectar()] : []),
+        ...(sigAtivas ? [caixaAtivas()] : []), caixa);
     if (settings.store.tickets && tickets.length) raiz.append(caixaTickets());
     if (settings.store.respostasRapidas && respostasFixas) raiz.append(caixaRespostas());
 });
@@ -2436,6 +2481,7 @@ const CSS = `
 .pm-bts .pm-entrou { background: #1f5c3a; border-color: #23a55a; }
 .pm-vazio { font-size: 12px; color: #80848e; margin-bottom: 6px; }
 .pm-min .pm-lista { display: none; }
+.pm-conectar { display: flex; align-items: center; gap: 8px; font-size: 12px; }
 .pm-ativas { border-color: #5865f288; }
 .pm-at-total { color: #57d98a; font-size: 12px; }
 .pm-at-resumo { display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: 11px; color: #c4c9d0; }
@@ -2716,6 +2762,7 @@ export default definePlugin({
             const eraAntiga = salvas.length === RAPIDAS_ANTIGAS.length && salvas.every((x, i) => x.texto === RAPIDAS_ANTIGAS[i]);
             respostas = salvas.length && !eraAntiga ? salvas : [...RAPIDAS_PADRAO];
             respostasFixas = (await DataStore.get<boolean>(RAPIDAS_FIXO_KEY)) ?? false;
+            semLoginOculto = (await DataStore.get<string[]>(SEM_LOGIN_KEY)) ?? [];
             const ss = await DataStore.get<{ conta: string; base: Pedacos | null; }>(SINC_KEY);
             if (ss?.conta) novaSincronia(ss.conta, ss.base);
             carregado = true;
