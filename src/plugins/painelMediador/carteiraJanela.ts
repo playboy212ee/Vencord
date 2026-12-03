@@ -409,7 +409,7 @@ export async function abrirCarteira(amb: Ambiente, op: { aba?: Aba; fila?: Fila 
         },
         async aparelhos() {
             const r: any[] = await amb.api("GET", "/api/sessoes");
-            return el("div", "", el("p", "", "Computadores ligados nesta carteira."),
+            return el("div", "", el("p", "", "Computadores ligados nesta conta. Todos mostram o mesmo saldo e o mesmo painel."),
                 ...r.map(s => el("div", "pmc-ext", el("div", "", s.dispositivo ?? "Computador", el("div", "pmc-sub", `último uso ${quando(s.ultimo_uso ?? s.criado)}`)),
                     botao("Desligar", "pmc-sec", b => ocupado(b, "…", async () => { await amb.api("POST", `/api/sessoes/${s.id}/sair`, {}); mostrar("aparelhos"); })))),
                 botao("Sair da carteira neste computador", "pmc-perigo", b => ocupado(b, "Saindo…", async () => { await amb.sair(); mostrar("inicio"); })));

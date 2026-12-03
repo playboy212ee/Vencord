@@ -22,6 +22,7 @@ import { definePluginSettings } from "@api/Settings";
 import { insertTextIntoChatInputBox, sendMessage } from "@utils/discord";
 import definePlugin, { IconComponent, OptionType, PluginNative } from "@utils/types";
 import { abrirCarteira, type Ambiente, CARTEIRA_CSS, confirmarPix, dinheiro, ErroApi, FINAIS, type Pagamento, verPix } from "./carteiraJanela";
+import { type Pedacos, Sincronia } from "./sincronia";
 import { abrirJanelaQr, type Chave, fecharQr, lerValor, QR_CSS, reais } from "./qrJanela";
 import { ChannelStore, DraftType, GuildMemberStore, GuildStore, Menu, NavigationRouter, React, SelectedChannelStore, SelectedGuildStore, showToast, UploadHandler, UserStore } from "@webpack/common";
 
@@ -34,6 +35,7 @@ const RAPIDAS_KEY = "PainelMediador_respostas";
 const HIST_KEY = "PainelMediador_historico";
 const LIDOS_KEY = "PainelMediador_avisosLidos";
 const PIX_KEY = "PainelMediador_pixCarteira";
+const SINC_KEY = "PainelMediador_sincronia";
 const POS_KEY = "PainelMediador_posicao";
 const RAPIDAS_PADRAO: { nome?: string; texto: string; }[] = [];
 const RAPIDAS_FIXO_KEY = "PainelMediador_respostasFixas";
@@ -47,7 +49,7 @@ const RAPIDAS_ANTIGAS = [
     ".ss mob"
 ];
 
-// jogadores marcados como golpe (só no seu PC)
+// jogadores marcados como golpe (só na sua conta)
 let golpistas: Record<string, { nome: string; quando: number; }> = {};
 
 function alternarGolpe(user: any) {
@@ -224,6 +226,12 @@ const settings = definePluginSettings({
     avisos: {
         type: OptionType.BOOLEAN,
         description: "AVISOS: janela de avisos na direita da tela",
+        default: true
+    },
+    avisoAtivas: { type: OptionType.BOOLEAN, description: "Caixa com quantas filas estão ativas agora", default: true },
+    sincronizar: {
+        type: OptionType.BOOLEAN,
+        description: "Mesmo painel em todos os PCs desta conta (precisa da carteira conectada; o painel fica salvo no servidor da carteira)",
         default: true
     },
     avisoPagar: { type: OptionType.BOOLEAN, description: "Aviso: fila para pagar (prazo acabou e não foi marcada como paga)", default: true },
@@ -1049,7 +1057,7 @@ const ambiente: Ambiente = {
         const r = await Native.carteiraApi(minhaConta(), metodo, caminho, corpo);
         if (r.status === 0) throw new ErroApi("SEM_RESPOSTA", "Sem resposta do servidor da carteira. Confira a internet e tente de novo.");
         // erro interno ou do caminho até o servidor: não dá para saber se o pedido foi feito
-        if (r.status >= 400) throw new ErroApi(r.status >= 500 || !r.json?.erro ? "SEM_RESPOSTA" : r.json.erro.code, r.json?.erro?.mensagem ?? `O servidor da carteira respondeu ${r.status}.`);
+        if (r.status >= 400) throw new ErroApi(r.status >= 500 || !r.json?.erro && r.status > 401 ? "SEM_RESPOSTA" : r.json?.erro?.code ?? `HTTP_${r.status}`, r.json?.erro?.mensagem ?? `O servidor da carteira respondeu ${r.status}.`);
         return r.json;
     },
     async ligada() {
@@ -1135,6 +1143,7 @@ function terminarPix(id: string, status: string) {
 }
 
 let conferidorPix: ReturnType<typeof setInterval> | null = null;
+let sincronizador: ReturnType<typeof setInterval> | null = null;
 const ultimaConsulta: Record<string, number> = {};
 let conferindoPix = false;
 async function conferirPix() {
@@ -1331,6 +1340,135 @@ const verificarCanais = seguro("verificarCanais", () => {
         if (nome) canalRenomeado(id, nome);
     }
 });
+
+/* ================= mesmo painel em todos os PCs da conta (sincronia.ts) ================= */
+const DIAS_HIST = 6 * 86_400_000;
+let sinc: Sincronia | null = null;
+let contaPainel = "";                    // de qual conta é o painel que está na tela
+let sincT: ReturnType<typeof setTimeout> | null = null;
+let sincEspera = 0;
+
+/** fi:canal:partida:campo | an:canal | tk:canal | li:aviso | px:pix | pg:canal:hora | dc:hora | go:jogador | cf:respostas */
+function lerPainel(): Pedacos {
+    const o: Pedacos = {};
+    for (const [id, f] of Object.entries(filas)) {
+        const num = numeroDaFila(f.nome ?? (ChannelStore.getChannel(id) as any)?.name ?? "");
+        for (const [k, v] of Object.entries(f)) {
+            if (k === "nome" || v == null || (k === "hist" && !Object.keys(v as object).length)) continue;
+            o[`fi:${id}:${num}:${k}`] = JSON.stringify(v);
+        }
+    }
+    for (const a of analises) o[`an:${a.channelId}`] = JSON.stringify(a);
+    for (const t of tickets) o[`tk:${t.channelId}`] = JSON.stringify(t);
+    for (const [k, v] of Object.entries(lidos)) o[`li:${k}`] = JSON.stringify(v);
+    for (const [k, v] of Object.entries(pixCarteira)) o[`px:${k}`] = JSON.stringify(v);
+    for (const p of historico.pagos) o[`pg:${p.channelId}:${p.em}`] = JSON.stringify(p);
+    for (const d of historico.decisoes) o[`dc:${d.em}`] = JSON.stringify(d);
+    for (const [k, v] of Object.entries(golpistas)) o[`go:${k}`] = JSON.stringify(v);
+    if (respostas.length) o["cf:respostas"] = JSON.stringify(respostas);
+    return o;
+}
+
+function aplicarPedaco(k: string, v: string | null, primeira = false) {
+    const [tipo, a, num, campo] = k.split(":");
+    const x = v === null ? null : JSON.parse(v);
+    const por = (o: Record<string, any>, id: string) => { if (x === null) delete o[id]; else o[id] = x; };
+    switch (tipo) {
+        case "fi": {
+            if (x === null && !filas[a]) return;
+            const f: any = filas[a] ??= { hist: {}, nome: (ChannelStore.getChannel(a) as any)?.name ?? num };
+            if (x === null && campo === "hist") f.hist = {}; else por(f, campo);
+            return;
+        }
+        case "an": analises = analises.filter(y => y.channelId !== a); if (x) analises.push(x); return;
+        case "tk": tickets = tickets.filter(y => y.channelId !== a); if (x) tickets.push(x); return;
+        case "li": return por(lidos, k.slice(3));
+        case "px": return por(pixCarteira, a);
+        case "pg": historico.pagos = historico.pagos.filter(p => `${p.channelId}:${p.em}` !== k.slice(3)); if (x) historico.pagos.push(x); return;
+        case "dc": historico.decisoes = historico.decisoes.filter(d => String(d.em) !== a); if (x) historico.decisoes.push(x); return;
+        case "go": return por(golpistas, a);
+        // primeira vez neste PC: junta as frases daqui com as da conta
+        case "cf": respostas = [...(x ?? []), ...(primeira ? respostas.filter(y => !(x ?? []).some((z: any) => z.texto === y.texto)) : [])];
+    }
+}
+
+function valePedaco(k: string): boolean {
+    const [tipo, a, num] = k.split(":");
+    switch (tipo) {
+        // o mesmo canal é usado em várias partidas: só vale a partida de agora
+        case "fi": {
+            const c: any = ChannelStore.getChannel(a);
+            return !canalFechado(a) && !canalNaoFila(c) && numeroDaFila(c.name) === num && (!filas[a]?.nome || numeroDaFila(filas[a].nome!) === num);
+        }
+        case "an": case "tk": return !canalFechado(a);
+        case "li": return !!ChannelStore.getChannel(num);
+        case "pg": return Date.now() - Number(num) < DIAS_HIST;
+        case "dc": return Date.now() - Number(a) < DIAS_HIST;
+    }
+    return true;
+}
+
+function salvarPainel() {
+    salvar(); salvarTickets(); salvarFilas(); salvarPix(); salvarHistorico();
+    DataStore.set(LIDOS_KEY, lidos).catch(e => log("erro ao salvar avisos lidos", e));
+    DataStore.set(GOLPE_KEY, golpistas).catch(e => log("erro ao salvar golpistas", e));
+    DataStore.set(RAPIDAS_KEY, respostas).catch(e => log("erro ao salvar respostas rápidas", e));
+    atualizar();
+}
+
+function novaSincronia(conta: string, base: Pedacos | null) {
+    if (sinc) sinc.parada = true;
+    contaPainel = conta;
+    sinc = new Sincronia({
+        ler: lerPainel, aplicar: aplicarPedaco, vale: valePedaco,
+        podeApagar: k => k.startsWith("fi:") ? !canalFechado(k.split(":")[1]) : valePedaco(k),
+        async trocar(corpo) {
+            const r = await Native.carteiraApi(conta, "POST", "/api/painel", corpo);
+            if (r.status === 200 && Array.isArray(r.json?.mudancas)) return r.json;
+            // sem carteira conectada ou sem internet: tenta de novo depois
+            sincEspera = Date.now() + 15_000;
+            return null;
+        },
+        mudou: salvarPainel,
+        guardar(b) {
+            // depois do painel: se o Discord fechar no meio, nada parece "apagado"
+            if (sincT) clearTimeout(sincT);
+            sincT = setTimeout(() => DataStore.set(SINC_KEY, { conta, base: b }).catch(e => log("erro ao salvar sincronia", e)), 2000);
+        }
+    }, base);
+}
+
+/** entrou com outra conta neste PC: guarda o painel da anterior e mostra o da nova */
+let trocando = false;
+let carregado = false;                   // antes de carregar, o painel está vazio e não pode ser salvo
+async function conferirConta() {
+    const conta = minhaConta();
+    if (!carregado || !conta || conta === contaPainel || trocando) return;
+    trocando = true;
+    try {
+        const antiga = contaPainel, base = sinc?.base ?? null;
+        if (sinc) sinc.parada = true;
+        if (sincT) clearTimeout(sincT);
+        const guardado = await DataStore.get<{ painel: Pedacos; base: Pedacos | null; }>(`${SINC_KEY}_${conta}`);
+        if (antiga) {
+            await DataStore.set(`${SINC_KEY}_${antiga}`, { painel: lerPainel(), base });
+            filas = {}; analises = []; tickets = []; lidos = {}; pixCarteira = {}; historico = { pagos: [], decisoes: [] };
+            // conta nova neste PC começa com os jogadores marcados e as frases que já estavam aqui
+            if (guardado) { golpistas = {}; respostas = []; }
+            for (const [k, v] of Object.entries(guardado?.painel ?? {})) aplicarPedaco(k, v);
+            log("outra conta do Discord: painel trocado");
+        }
+        novaSincronia(conta, guardado?.base ?? null);
+        await DataStore.set(SINC_KEY, { conta, base: guardado?.base ?? null });
+        salvarPainel();
+    } finally { trocando = false; }
+}
+
+async function sincronizar() {
+    await conferirConta();
+    if (!sinc || trocando || !settings.store.sincronizar || !Native?.carteiraApi || Date.now() < sincEspera) return;
+    await sinc.rodada();
+}
 
 /* ================= avisos na direita ================= */
 type TipoAviso = "pix" | "pagar" | "analise" | "bug" | "cancelar" | "inativa" | "golpe";
@@ -1740,6 +1878,58 @@ function ligarArrasto(r: HTMLDivElement) {
 }
 
 /* ================= painel ================= */
+type Fase = "pagar" | "analise" | "jogando" | "pagamento";
+const FASES: [Fase, string, string][] = [
+    ["pagar", "para pagar", "#23a55a"], ["analise", "em análise", "#f0b232"],
+    ["jogando", "jogando", "#5865f2"], ["pagamento", "esperando pagamento", "#949ba4"]
+];
+let ativasAbertas = false;
+
+/** filas abertas, com movimento nas últimas 3 h e ainda não pagas */
+function filasAtivas() {
+    const out: { id: string; canal: any; fase: Fase; ultima: number; }[] = [];
+    for (const [id, f] of Object.entries(filas)) {
+        if (f.pago && !f.pago.saindo || !(f.bot || f.timer || f.pix || f.pixOk)) continue;
+        if (!f.ultima || Date.now() - f.ultima > 3 * 3_600_000 || canalFechado(id)) continue;
+        const st = analises.find(a => a.channelId === id);
+        const fase: Fase = f.pago || f.timer && !f.timer.parado ? "pagar"
+            : st ? st.status === "vencedor" ? "pagar" : "analise" : f.pixOk ? "jogando" : "pagamento";
+        out.push({ id, canal: ChannelStore.getChannel(id), fase, ultima: f.ultima });
+    }
+    return out.sort((a, b) => FASES.findIndex(x => x[0] === a.fase) - FASES.findIndex(x => x[0] === b.fase) || a.ultima - b.ultima);
+}
+const assinaturaAtivas = () => settings.store.avisoAtivas ? filasAtivas().map(x => `${x.id}${x.fase}${x.canal?.name}`).join() : "";
+let sigAtivas = "";
+
+function caixaAtivas(): HTMLElement {
+    const lst = filasAtivas();
+    const caixa = el("div", `pm-caixa pm-ativas${ativasAbertas ? "" : " pm-min"}`);
+    const topo = el("div", "pm-topo");
+    topo.title = "Ver a lista";
+    topo.append(el("span", undefined, "● Filas ativas"), el("span", "pm-cont", String(lst.length)));
+    topo.onclick = () => { ativasAbertas = !ativasAbertas; caixa.classList.toggle("pm-min", !ativasAbertas); };
+    const resumo = el("div", "pm-at-resumo");
+    for (const [fase, nome, cor] of FASES) {
+        const n = lst.filter(x => x.fase === fase).length;
+        if (!n) continue;
+        const i = el("span", undefined, `${n} ${nome}`);
+        i.style.setProperty("--pm-at", cor);
+        resumo.append(i);
+    }
+    const corpo = el("div", "pm-lista");
+    for (const x of lst) {
+        const [, nome, cor] = FASES.find(y => y[0] === x.fase)!;
+        const item = el("div", "pm-at-item");
+        item.style.setProperty("--pm-at", cor);
+        item.append(el("span", "pm-at-nome", nomeCurto(x.canal.name)), el("span", "pm-at-fase", nome));
+        item.title = GuildStore.getGuild(x.canal.guild_id)?.name ?? "";
+        item.onclick = () => irPara(x.canal.guild_id, x.id);
+        corpo.append(item);
+    }
+    caixa.append(topo, resumo, corpo);
+    return caixa;
+}
+
 function caixaTickets() {
     const caixa = el("div", "pm-caixa pm-caixa-ticket");
     const topo = el("div", "pm-topo");
@@ -1842,7 +2032,8 @@ const desenharPainel = seguro("desenharPainel", () => {
 
     const avisos = calcularAvisos();
     sigAvisos = assinaturaAvisos(avisos);
-    raiz.replaceChildren(...caixasAvisos(avisos), caixa);
+    sigAtivas = assinaturaAtivas();
+    raiz.replaceChildren(...caixasAvisos(avisos), ...(sigAtivas ? [caixaAtivas()] : []), caixa);
     if (settings.store.tickets && tickets.length) raiz.append(caixaTickets());
     if (settings.store.respostasRapidas && respostasFixas) raiz.append(caixaRespostas());
 });
@@ -2227,6 +2418,14 @@ const CSS = `
 .pm-bts .pm-entrou { background: #1f5c3a; border-color: #23a55a; }
 .pm-vazio { font-size: 12px; color: #80848e; margin-bottom: 6px; }
 .pm-min .pm-lista { display: none; }
+.pm-ativas { border-color: #5865f288; }
+.pm-at-resumo { display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: 11px; color: #c4c9d0; }
+.pm-at-resumo span::before, .pm-at-fase::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--pm-at); margin-right: 5px; }
+.pm-ativas .pm-lista { margin-top: 6px; }
+.pm-at-item { display: flex; justify-content: space-between; gap: 10px; padding: 4px 6px; border-radius: 6px; font-size: 12px; cursor: pointer; }
+.pm-at-item:hover { background: #ffffff14; }
+.pm-at-nome { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pm-at-fase { color: #c4c9d0; font-size: 11px; white-space: nowrap; }
 .pm-caixa-ticket { border-color: #d4a72c; }
 .pm-cont-ticket { background: #d4a72c; color: #000; }
 .pm-item-ticket { border-left-color: #d4a72c; }
@@ -2498,6 +2697,9 @@ export default definePlugin({
             const eraAntiga = salvas.length === RAPIDAS_ANTIGAS.length && salvas.every((x, i) => x.texto === RAPIDAS_ANTIGAS[i]);
             respostas = salvas.length && !eraAntiga ? salvas : [...RAPIDAS_PADRAO];
             respostasFixas = (await DataStore.get<boolean>(RAPIDAS_FIXO_KEY)) ?? false;
+            const ss = await DataStore.get<{ conta: string; base: Pedacos | null; }>(SINC_KEY);
+            if (ss?.conta) novaSincronia(ss.conta, ss.base);
+            carregado = true;
         } catch (e) { log("erro ao carregar", e); }
 
         estilo = el("style");
@@ -2524,12 +2726,13 @@ export default definePlugin({
             if (Object.keys(pixCarteira).length) conferirPix().catch(e => log("erro ao conferir Pix", e));
             recuperarEnvios().catch(e => log("erro ao recuperar envio", e));
         }, 4_000);
+        sincronizador = setInterval(() => { sincronizar().catch(e => log("erro ao sincronizar", e)); }, 3_000);
         // contagem do prazo: atualiza as etiquetas a cada segundo enquanto tiver prazo rodando
         // a cada segundo: contagem do prazo e o "!" de fila sem resposta
         relogio = setInterval(seguro("relógio", () => {
             if (temTimerAtivo() || Object.keys(filas).length) agendarMarcacao();
             // avisos mudaram (prazo acabou, minutos passaram...)? redesenha o painel
-            if (assinaturaAvisos(calcularAvisos()) !== sigAvisos) desenharPainel();
+            if (assinaturaAvisos(calcularAvisos()) !== sigAvisos || assinaturaAtivas() !== sigAtivas) desenharPainel();
         }), 1000);
 
         log(`iniciado: ${analises.length} análise(s), ${tickets.length} ticket(s), ${Object.keys(filas).length} fila(s)`);
@@ -2546,6 +2749,7 @@ export default definePlugin({
         estiloCores?.remove();
         estiloCores = null;
         if (conferidorPix) clearInterval(conferidorPix);
+        if (sincronizador) clearInterval(sincronizador);
         document.querySelectorAll(".pmc-fundo").forEach(e => e.remove());
         if (verificador) clearInterval(verificador);
         if (relogio) clearInterval(relogio);
@@ -2602,6 +2806,6 @@ export default definePlugin({
             const tirados: string[] = ev?.removedMemberIds ?? ev?.removed_member_ids ?? [];
             if (eu && tirados.includes(eu)) fecharCanal(ev.id, "você saiu do tópico");
         }),
-        CONNECTION_OPEN: seguro("CONNECTION_OPEN", () => { setTimeout(verificarCanais, 5000); })
+        CONNECTION_OPEN: seguro("CONNECTION_OPEN", () => { conferirConta().catch(e => log("erro ao trocar de conta", e)); setTimeout(verificarCanais, 5000); })
     }
 });
