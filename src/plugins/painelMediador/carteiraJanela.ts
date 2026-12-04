@@ -425,6 +425,7 @@ export async function abrirCarteira(amb: Ambiente, op: { aba?: Aba; fila?: Fila 
                 (me.travado || me.motivoPausa) && el("div", "pmc-aviso", me.travado ? `Carteira travada: ${me.travado}` : `Pagamentos pausados: ${me.motivoPausa}`),
                 el("div", "pmc-linha pmc-dep", valor, depositar),
                 el("div", "pmc-sub", `Taxa: ${dinheiro(me.taxaDepositoCents)} por depósito e ${dinheiro(me.taxaPixCents)} por Pix enviado.`),
+                me.taxas && el("div", "pmc-sub", `Você já pagou de taxa: ${dinheiro(me.taxas.diaCents)} hoje, ${dinheiro(me.taxas.mesCents)} no mês e ${dinheiro(me.taxas.totalCents)} no total.`),
                 area,
                 el("h3", "", "Extrato"),
                 ext.length ? el("div", "", ...ext.map((x: any) => el("div", "pmc-ext", el("div", "", x.descricao ?? x.tipo, el("div", "pmc-sub", quando(x.criado))), el("b", `pmc-num ${x.valor_cents > 0 ? "pmc-bom" : ""}`, dinheiro(x.valor_cents)))))
