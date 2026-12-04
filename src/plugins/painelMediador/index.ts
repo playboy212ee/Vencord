@@ -1378,10 +1378,14 @@ function canalFechado(id: string): boolean {
 
 /**
  * Os canais de fila são reaproveitados: o bot só renomeia para a próxima partida.
- * Só os números identificam a partida ("💵 pagar-2 00-123" e "2-00-123" = 200123),
+ * Só o número do fim identifica a partida ("💵 pagar-2 00-123" e "2-00-123" = 123),
  * então trocar emoji/texto não zera; trocar o número zera.
  */
-const numeroDaFila = (nome: string) => (nome ?? "").replace(/\D/g, "");
+function numeroDaFila(nome: string): string {
+    const grupos = (nome ?? "").match(/\d+/g) ?? [];
+    // "partida-59566", "partida-Full Ump e Xm8-566" e "pagar-0 60-566" são a mesma fila (566); "💵 2,00" só tem o valor
+    return SO_VALOR_RE.test((nome ?? "").toLowerCase()) ? grupos.join("") : (grupos.at(-1) ?? "").slice(-3);
+}
 
 function canalRenomeado(channelId: string, nomeNovo: string) {
     const num = numeroDaFila(nomeNovo);
