@@ -3145,7 +3145,7 @@ async function cobrarSala(canal: any, mudar = false) {
     const arquivo = await imagemDoQr(c.chave, c.nome, c.cents / 100);
     if (SelectedChannelStore.getChannelId() !== canal.id) return;
     UploadHandler.promptToUpload([arquivo], canal, DraftType.ChannelMessage);
-    insertTextIntoChatInputBox(`Para recriar a sala, pague **${dinheiro(c.cents)}** no Pix:\n${c.chave}\n${c.nome}`);
+    insertTextIntoChatInputBox(`Para recriar a sala, pague **${dinheiro(c.cents)}** no Pix:\n${c.chave}\n${c.nome}`.trim());
 }
 const clicarSala = (canal: any, mudar = false) => cobrarSala(canal, mudar).catch(e => { log("erro ao cobrar sala", e); showToast({ text: "Não deu para gerar o QR. Tente de novo.", variant: "critical" }); });
 const BotaoSala = ({ message }: { message: any; }) => React.createElement("button", {
