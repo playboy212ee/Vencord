@@ -419,6 +419,7 @@ interface Fila {
     ini?: number;                                    // o canal virou essa partida nessa hora (as mensagens de antes são de outra)
     v?: { em: number; org: string; orgId: string; }; // você deu o comando de vitória: 1 partida
     pago?: { em: number; valor?: number; pix?: string; saindo?: boolean; timer?: boolean; conta?: string; };          // você marcou como pago
+    dev?: Record<string, "saindo" | "pago" | "falhou">; // Pix de reembolso desta fila ("enviando" = ainda sem resposta do servidor)
     ultima?: number;                                 // última mensagem no canal
     bug?: number;                                    // "bugou", "sala bugada"...
     cancelar?: number;                               // pedido de cancelar
@@ -1251,6 +1252,7 @@ function limparFlag(channelId: string, k: string) {
     if (k === "recriar") delete f.recriar;
     if (k === "round") delete f.round;
     if (k === "pix") delete f.pix;
+    if (k === "dev") delete f.dev;
     if (k === "troco") f.trocoOculto = true;
     if (k === "alerta") f.resp = Date.now();
     if (k === "golpe") f.golpeOculto = true;
@@ -1390,6 +1392,12 @@ const ambiente: Ambiente = {
     aoEnviar: (f, valor) => { if (marcarPago(f.canal, valor / 100, ENVIANDO, true)) { filas[f.canal].pago!.conta = minhaConta(); salvarFilas(); } },
     aoFalhar: f => { if (filas[f.canal]?.pago?.pix === ENVIANDO) desfazerPago(f.canal); },
     aoAceitar: p => registrarPix(p),
+    reembolsando(x, enviando) {
+        const f = filas[x.canal] ??= { hist: {}, nome: x.nome };
+        if (enviando) (f.dev ??= {})[ENVIANDO] = "saindo";
+        else if (f.dev) { delete f.dev[ENVIANDO]; if (!Object.keys(f.dev).length) delete f.dev; }
+        salvarFilas(); atualizar();
+    },
     valorFila: f => Math.round((valorDaFila(f.canal, f.nome) ?? 0) * 100),
     log
 };
@@ -1404,7 +1412,16 @@ function registrarPix(p: Pagamento) {
         };
         salvarPix();
     }
-    if (!p.fila_canal || reembolso) return;
+    if (!p.fila_canal) return;
+    if (reembolso) {
+        const f = filas[p.fila_canal] ??= { hist: {}, nome: p.fila_nome ?? undefined };
+        // tentou de novo: o que tinha falhado sai da conta
+        f.dev = { ...Object.fromEntries(Object.entries(f.dev ?? {}).filter(([, v]) => v !== "falhou")), [p.id]: terminou ? "pago" : "saindo" };
+        if (f.timer && !f.timer.parado) f.timer.parado = Date.now();
+        delete f.reembolso; // pedido atendido
+        salvarFilas(); atualizar();
+        return;
+    }
     const pago = filas[p.fila_canal]?.pago;
     if (pago?.pix === ENVIANDO) {
         const h = historico.pagos.find(x => x.channelId === p.fila_canal && x.em === pago.em);
@@ -1434,6 +1451,10 @@ function terminarPix(id: string, status: string) {
     const x = pixCarteira[id];
     if (!x || x.fim) return;
     const f = filas[x.canal];
+    if (x.reembolso && f?.dev) {
+        f.dev[id] = status === "PAGO" ? "pago" : "falhou";
+        salvarFilas();
+    }
     if (status === "PAGO") {
         if (f?.pago?.pix === id) { f.pago.saindo = false; salvarFilas(); }
         Object.assign(x, { fim: status, fimEm: Date.now() });
@@ -1485,12 +1506,12 @@ function abrirMinhaCarteira() {
 interface Etiqueta { k: string; txt: string; cls: string; dica?: string; }
 
 const CURTAS: [string, string][] = [
-    ["DÚVIDA", "DUV"], ["RECRIAR", "REC"], ["ROUND", "RND"], ["REEMBOLSO", "REE"], ["ANÁLISE", "AN"], ["VENCEDOR", "VENC"], ["PAGAR EM ", ""], ["PAGANDO", "PAG…"], ["PAGO ✓", "✓"], ["PIX ", ""], ["EM JOGO", "JOGO"], ["⚠ GOLPE?", "GOLPE"], ["⚠ HACK?", "HACK"]
+    ["DÚVIDA", "DUV"], ["RECRIAR", "REC"], ["ROUND", "RND"], ["REEMBOLSANDO", "REE…"], ["REEMBOLSADO ✓", "REE ✓"], ["REEMBOLSO", "REE"], ["ANÁLISE", "AN"], ["VENCEDOR", "VENC"], ["PAGAR EM ", ""], ["PAGANDO", "PAG…"], ["PAGO ✓", "✓"], ["PIX ", ""], ["EM JOGO", "JOGO"], ["⚠ GOLPE?", "GOLPE"], ["⚠ HACK?", "HACK"]
 ];
 /** os dois pagaram (ou o bot já trocou o nome para "💰 2-00-399") e ninguém ganhou ainda */
 function emJogo(id: string): boolean {
     const f = filas[id];
-    if (f && (f.v || f.pago || f.vencedor || f.timer || Object.values(f.hist).some(h => h.chave))) return false;
+    if (f && (f.v || f.pago || f.dev || f.vencedor || f.timer || Object.values(f.hist).some(h => h.chave))) return false;
     return !!f?.pixOk || /^\s*💰\s*\d/u.test((ChannelStore.getChannel(id) as any)?.name ?? "");
 }
 function etiquetasDoCanal(id: string): Etiqueta[] {
@@ -1538,6 +1559,13 @@ function etiquetasDoCanal(id: string): Etiqueta[] {
             k: "troco", cls: "pm-tag-troco", txt: difs.map(x => `${x.dif > 0 ? "+" : "−"}${reais(Math.abs(x.dif) / 100)}`).join(" "),
             dica: difs.map(x => `${x.nome} pagou ${dinheiro(x.pagou)}, era ${dinheiro(f.cobrar!.c)}`).join(" · ")
         });
+        if (f.dev) {
+            const l = Object.values(f.dev), saindo = l.includes("saindo"), pagos = l.filter(x => x === "pago").length, falhou = l.includes("falhou");
+            out.push({
+                k: "dev", txt: saindo ? "REEMBOLSANDO" : falhou ? `REEMBOLSO ${pagos}/${l.length}` : "REEMBOLSADO ✓", cls: saindo ? "pm-tag-pago pm-tag-pagando" : falhou ? "pm-tag-reembolso" : "pm-tag-pago",
+                dica: saindo ? "Reembolso saindo da carteira. Muda sozinho quando cair" : falhou ? "Um Pix de reembolso não saiu. Tente de novo pela carteira" : `${pagos} Pix de reembolso ${pagos === 1 ? "pago" : "pagos"}`
+            });
+        }
         if (f.reembolso && s.tagReembolso) out.push({ k: "reembolso", txt: "REEMBOLSO", cls: "pm-tag-reembolso" });
         if (f.duvida && s.tagDuvida) out.push({ k: "duvida", txt: "DÚVIDA", cls: "pm-tag-duvida", dica: f.duvidaTxt ? `Dúvida de ${f.duvidaTxt}` : undefined });
         if (f.rv && s.tagRv) out.push({ k: "rv", txt: "RV", cls: "pm-tag-rv" });
@@ -2061,7 +2089,7 @@ function calcularAvisos(): Aviso[] {
         const limite = f.pixOk ? s.tempoJogando || 30 : f.pix === "1/2" ? s.tempoInativa || 10 : Infinity;
         const parada = f.ultima ? agora - f.ultima : 0;
         // e só fila de verdade (o bot da fila mandou coisa nela), não canal com nome parecido
-        if (s.avisoInativa && f.bot && f.ultima && !f.pago && parada > limite * 60_000 && parada < 3 * 3_600_000)
+        if (s.avisoInativa && f.bot && f.ultima && !f.pago && !f.dev && parada > limite * 60_000 && parada < 3 * 3_600_000)
             add({ ...base, tipo: "inativa", desde: f.ultima, texto: `Sem mensagem há ${minDesde(f.ultima)} min` });
     }
 
@@ -2452,7 +2480,7 @@ function filasNaoVistas() {
 function filasAtivas() {
     const out: { id: string; canal: any; fase: Fase; ultima: number; }[] = [];
     for (const [id, f] of Object.entries(filas)) {
-        if (f.pago && !f.pago.saindo || !(f.bot || f.timer || f.pix || f.pixOk)) continue;
+        if (f.pago && !f.pago.saindo || f.dev || !(f.bot || f.timer || f.pix || f.pixOk)) continue;
         if (!f.ultima || Date.now() - f.ultima > 3 * 3_600_000 || canalFechado(id)) continue;
         const st = analises.find(a => a.channelId === id);
         const fase: Fase = f.pago || f.timer && !f.timer.parado ? "pagar"
@@ -2461,7 +2489,7 @@ function filasAtivas() {
     }
     // se der erro na lista de canais, o resto do painel continua
     for (const { id, ultima } of seguro("filas não vistas", filasNaoVistas)() ?? [])
-        if (!filas[id]?.pago && !out.some(x => x.id === id) && !canalFechado(id)) out.push({ id, canal: ChannelStore.getChannel(id), fase: "aberta", ultima });
+        if (!filas[id]?.pago && !filas[id]?.dev && !out.some(x => x.id === id) && !canalFechado(id)) out.push({ id, canal: ChannelStore.getChannel(id), fase: "aberta", ultima });
     return out.sort((a, b) => FASES.findIndex(x => x[0] === a.fase) - FASES.findIndex(x => x[0] === b.fase) || a.ultima - b.ultima);
 }
 function assinaturaAtivas() {

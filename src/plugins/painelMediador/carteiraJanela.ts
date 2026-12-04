@@ -25,6 +25,7 @@ export interface Ambiente {
     aoEnviar?(fila: Fila, valorCents: number): void;        // confirmou: a janela fecha e o canal mostra PAGANDO
     aoFalhar?(fila: Fila): void;                            // não foi enviado: o canal volta ao normal
     aoAceitar?(p: Pagamento): void;                         // Pix aceito pela carteira (pode ainda estar saindo)
+    reembolsando?(fila: Fila, enviando: boolean): void;     // pedido de reembolso começou / teve resposta
     valorFila?(fila: Fila): number;                         // centavos; 0 = não sabe
     log(msg: string, e?: unknown): void;
 }
@@ -165,6 +166,7 @@ const naoSaiu = (p: Pagamento) => p.status === "FALHOU" || p.status === "CANCELA
 async function enviarPix(amb: Ambiente, tipo: "PAGAR" | "REEMBOLSO", fila: Fila | null, itens: Destino[], forcar: boolean): Promise<{ ps?: Pagamento[]; aviso?: string; erro?: ErroApi; }> {
     const naFila = tipo === "PAGAR" ? fila : null;
     if (naFila) amb.aoEnviar?.(naFila, itens[0].valorCents);
+    else if (fila) amb.reembolsando?.(fila, true);
     try {
         const r: Pagamento[] = await amb.api("POST", tipo === "PAGAR" ? "/api/pix" : "/api/reembolso",
             tipo === "PAGAR" ? { fila, item: itens[0], forcar } : { fila, itens, forcar });
@@ -179,7 +181,7 @@ async function enviarPix(amb: Ambiente, tipo: "PAGAR" | "REEMBOLSO", fila: Fila 
         // "já paga": também quem decide é a conferência com o servidor
         if (naFila && (e as ErroApi).code !== "FILA_JA_PAGA") amb.aoFalhar?.(naFila);
         return { erro: e instanceof ErroApi ? e : new ErroApi("ERRO", msgErro(e)) };
-    }
+    } finally { if (!naFila && fila) amb.reembolsando?.(fila, false); }
 }
 /** mais que o dobro da fila e pelo menos R$ 5 a mais (revanche paga até o dobro) */
 const valorEstranho = (amb: Ambiente, fila: Fila | null, cents: number) => {
