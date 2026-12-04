@@ -645,13 +645,18 @@ const FILA_NOME_RE = /\d+\D{1,3}\d{2}\D{1,3}\d+\D*$/;
 // só o valor da aposta, sem número de partida: "💵 2,00", "R$ 10,00"
 const SO_VALOR_RE = /^[^\p{L}\p{N}]*(r\$)?\s*\d{1,4}[.,-]\d{2}[^\p{L}\p{N}]*$/u;
 
+// "pagar-6,00": o bot tira o número da partida e deixa só o valor
+const SO_PAGAR_RE = /^[^\p{L}\p{N}]*pag\p{L}*\D*\d{1,4}[-., ]\d{2}[^\p{L}\p{N}]*$/iu;
+/** nome que identifica a partida: "partida-123" que virou "pagar-6,00" continua sendo a 123 */
+const nomeDaPartida = (atual: string | undefined, novo: string) => atual && SO_PAGAR_RE.test(novo) ? atual : novo;
+
 /** o nome do canal tem cara de fila? ("sua-partida-aqui" e "2-win-7-no-px20-00h" não) */
 function nomeDeFila(nome: string): boolean {
     nome = nome.toLowerCase();
     if (lista(settings.store.ticketPalavras).some(p => nome.includes(p))) return false;
     const temNumero = /\d{2,}\D*$/.test(nome); // termina com o número da partida
     return FILA_NOME_RE.test(nome)
-        || SO_VALOR_RE.test(nome)
+        || SO_VALOR_RE.test(nome) || SO_PAGAR_RE.test(nome)
         || (temNumero && ["pagar", "partida", ...lista(settings.store.filaPalavras)].some(p => nome.includes(p)))
         || /^\W*fila\b.*\d+\W*$/u.test(nome); // "fila • (Full Ump Xm8)-266" (não pega fila-de-controle)
 }
@@ -900,13 +905,13 @@ function processarFila(m: any) {
     if (!autor) return;
     const agora = m.timestamp ? Date.parse(m.timestamp) || Date.now() : Date.now();
     // canal reaproveitado para outra partida (número mudou)? começa do zero
-    if (canal && filas[m.channel_id]?.nome && numeroDaFila(filas[m.channel_id].nome!) !== numeroDaFila(canal.name)) {
+    if (canal && filas[m.channel_id]?.nome && numeroDaFila(filas[m.channel_id].nome!) !== numeroDaFila(nomeDaPartida(filas[m.channel_id].nome, canal.name))) {
         contarPartida(m.channel_id);
         agendarConversa(m.channel_id, 0);
         filas[m.channel_id] = { hist: {}, ini: agora };
     }
     const f: Fila = filas[m.channel_id] ??= { hist: {} };
-    f.nome = canal?.name ?? f.nome;
+    if (canal?.name) f.nome = nomeDaPartida(f.nome, canal.name);
     let mudou = false;
     if (agora > (f.ultima ?? 0)) f.ultima = agora;
 
@@ -1154,8 +1159,8 @@ function contarPartida(channelId: string) {
     // a mesma fila nunca conta duas vezes; canal que virou outra partida (f.ini) conta de novo
     const num = numeroDaFila(f.nome ?? "");
     if (historico.partidas.some(p => p.channelId === channelId && (p.v === f.v!.em || numeroDaFila(p.canal) === num && p.v >= (f.ini ?? 0)))) return;
-    const { em, org, orgId } = f.v;
-    historico.partidas.push({ channelId, canal: f.nome ?? "", valor: valorDaFila(channelId), v: em, em: Date.now(), org, orgId, jog: f.jog, g: salaNoNome(org) || undefined });
+    const { em, org, orgId } = f.v, nomeAgora: string = (ChannelStore.getChannel(channelId) as any)?.name ?? "";
+    historico.partidas.push({ channelId, canal: f.nome ?? "", valor: valorDaFila(channelId, SO_PAGAR_RE.test(nomeAgora) ? nomeAgora : f.nome), v: em, em: Date.now(), org, orgId, jog: f.jog, g: salaNoNome(org) || undefined });
     agendarConversa(channelId, 5000);
     log(`#${f.nome}: partida contada`);
     salvarHistorico();
@@ -1477,17 +1482,16 @@ function numeroDaFila(nome: string): string {
 }
 
 function canalRenomeado(channelId: string, nomeNovo: string) {
-    const num = numeroDaFila(nomeNovo);
     const a = analises.find(x => x.channelId === channelId);
     if (a) {
-        if (numeroDaFila(a.canal) !== num) {
+        if (numeroDaFila(a.canal) !== numeroDaFila(nomeDaPartida(a.canal, nomeNovo))) {
             log(`#${a.canal} virou #${nomeNovo}: partida nova, análise removida`);
             concluir(channelId);
         } else if (a.canal !== nomeNovo) { a.canal = nomeNovo; salvar(); atualizar(); }
     }
     const f = filas[channelId];
     if (f && !f.nome) { f.nome = nomeNovo; salvarFilas(); } // filas salvas antes desta versão
-    else if (f?.nome && numeroDaFila(f.nome) !== num) {
+    else if (f?.nome && numeroDaFila(f.nome) !== numeroDaFila(nomeDaPartida(f.nome, nomeNovo))) {
         log(`#${f.nome} virou #${nomeNovo}: partida nova, etiquetas zeradas`);
         contarPartida(channelId);
         agendarConversa(channelId, 0);
@@ -1559,7 +1563,8 @@ function aplicarPedaco(k: string, v: string | null, primeira = false) {
     switch (tipo) {
         case "fi": {
             if (x === null && !filas[a]) return;
-            const f: any = filas[a] ??= { hist: {}, nome: (ChannelStore.getChannel(a) as any)?.name ?? num };
+            const nome: string = (ChannelStore.getChannel(a) as any)?.name ?? num;
+            const f: any = filas[a] ??= { hist: {}, nome: SO_PAGAR_RE.test(nome) ? `partida-${num}` : nome };
             if (x === null && campo === "hist") f.hist = {}; else por(f, campo);
             return;
         }
@@ -1594,7 +1599,7 @@ function valePedaco(k: string): boolean {
         // o mesmo canal é usado em várias partidas: só vale a partida de agora
         case "fi": {
             const c: any = ChannelStore.getChannel(a);
-            return !canalFechado(a) && !canalNaoFila(c) && numeroDaFila(c.name) === num && (!filas[a]?.nome || numeroDaFila(filas[a].nome!) === num);
+            return !canalFechado(a) && !canalNaoFila(c) && (SO_PAGAR_RE.test(c.name) || numeroDaFila(c.name) === num) && (!filas[a]?.nome || numeroDaFila(filas[a].nome!) === num);
         }
         case "an": case "tk": return !canalFechado(a);
         case "li": return !!ChannelStore.getChannel(num);
@@ -1866,11 +1871,11 @@ function calcularAvisos(): Aviso[] {
         const canal: any = ChannelStore.getChannel(id);
         if (!canal) continue;
         // canal reaproveitado para outra partida e o aviso de renomear não chegou: zera agora
-        if (f.nome && numeroDaFila(f.nome) !== numeroDaFila(canal.name)) { canalRenomeado(id, canal.name); continue; }
+        if (f.nome && numeroDaFila(f.nome) !== numeroDaFila(nomeDaPartida(f.nome, canal.name))) { canalRenomeado(id, canal.name); continue; }
         const outroServidor = canal.guild_id && canal.guild_id !== guildAberta ? GuildStore.getGuild(canal.guild_id)?.name : undefined;
         const base = { channelId: id, guildId: canal.guild_id, titulo: nomeCurto(canal.name), servidor: outroServidor, nomeCompleto: canal.name };
         const valor = valorNumDoCanal(canal.name);
-        const num = SO_VALOR_RE.test(canal.name.toLowerCase()) ? undefined : canal.name.match(/(\d+)\D*$/)?.[1];
+        const num = SO_VALOR_RE.test(canal.name.toLowerCase()) || SO_PAGAR_RE.test(canal.name) ? undefined : canal.name.match(/(\d+)\D*$/)?.[1];
         const tituloValor = valor ? `R$ ${reais(valor)}${num ? ` · ${num}` : ""}` : base.titulo;
 
         if (s.avisoPagar && f.timer && !f.timer.parado && !f.pago) {
@@ -2267,7 +2272,7 @@ function filasNaoVistas() {
         // canais e tópicos abertos (em muitos servidores, cada fila é um tópico)
         for (const c of [...(GuildChannelStore.getSelectableChannels(g) ?? []).map(x => x.channel), ...(ChannelStore.getAllThreadsForGuild(g) ?? [])]) {
             const nome = (c.name ?? "").toLowerCase();
-            if (!FILA_NOME_RE.test(nome) && !SO_VALOR_RE.test(nome) || !nomeDeFila(nome) || canalNaoFila(c)) continue;
+            if (!FILA_NOME_RE.test(nome) && !SO_VALOR_RE.test(nome) && !SO_PAGAR_RE.test(nome) || !nomeDeFila(nome) || canalNaoFila(c)) continue;
             const msg = ReadStateStore.lastMessageId(c.id) ?? c.lastMessageId;
             const ultima = msg ? Number(BigInt(msg) >> 22n) + 1420070400000 : 0;
             if (Date.now() - ultima < 3 * 3_600_000) lst.push({ id: c.id, ultima });
