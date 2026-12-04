@@ -6,7 +6,7 @@
 import { DATA_DIR } from "@main/utils/constants";
 import { execFile } from "child_process";
 import { randomUUID } from "crypto";
-import { IpcMainInvokeEvent, safeStorage } from "electron";
+import { BrowserWindow, IpcMainInvokeEvent, safeStorage, screen } from "electron";
 import { mkdir, readFile, unlink, writeFile } from "fs/promises";
 import { hostname, tmpdir } from "os";
 import { join } from "path";
@@ -177,5 +177,91 @@ async function ler(endereco: string, modo = "pix"): Promise<string[][]> {
     };
     const vez = lendo.then(agora, agora);
     lendo = vez.catch(() => { });
+    return vez;
+}
+
+/* ---------- cada Meet em uma janela do Chrome, dividindo um monitor ---------- */
+// argumentos: link, x,y,largura,altura do monitor, janelas já abertas (ids), janela desse mesmo Meet (0 = nenhuma)
+const DIVIDIR = `$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
+public static class Jan {
+  delegate bool F(IntPtr h, IntPtr p);
+  [DllImport("user32.dll")] static extern bool EnumWindows(F f, IntPtr p);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern int GetWindowTextLength(IntPtr h);
+  [DllImport("user32.dll")] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
+  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int c);
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int w, int t, uint f);
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr c);
+  public static List<long> Doc(string processo) {
+    var l = new List<long>();
+    EnumWindows((h, p) => {
+      if (!IsWindowVisible(h) || GetWindowTextLength(h) == 0) return true;
+      var c = new StringBuilder(64); GetClassName(h, c, 64); uint id; GetWindowThreadProcessId(h, out id);
+      try { if (c.ToString() == "Chrome_WidgetWin_1" && System.Diagnostics.Process.GetProcessById((int)id).ProcessName == processo) l.Add(h.ToInt64()); } catch { }
+      return true;
+    }, IntPtr.Zero);
+    return l;
+  }
+  public static void Por(long h, int x, int y, int w, int t) { ShowWindow(new IntPtr(h), 9); SetWindowPos(new IntPtr(h), IntPtr.Zero, x, y, w, t, 0x50); }
+}
+'@
+try { $null = [Jan]::SetProcessDpiAwarenessContext([IntPtr](-4)) } catch { }
+$x, $y, $larg, $alt = $args[1].Split(',') | ForEach-Object { [int]$_ }
+$antes = [Jan]::Doc('chrome')
+$minhas = @($args[2].Split(',') | Where-Object { $_ -and $antes.Contains([long]$_) } | ForEach-Object { [long]$_ })
+if ($minhas -notcontains [long]$args[3]) {
+    Start-Process chrome -ArgumentList '--new-window', $args[0]
+    for ($i = 0; $i -lt 50; $i++) {
+        Start-Sleep -Milliseconds 200
+        $nova = [Jan]::Doc('chrome') | Where-Object { -not $antes.Contains($_) } | Select-Object -First 1
+        if ($nova) { $minhas += $nova; break }
+    }
+}
+$n = $minhas.Count
+if ($n) {
+    $cols = [int][Math]::Ceiling([Math]::Sqrt($n)); $linhas = [int][Math]::Ceiling($n / $cols)
+    # o Chrome volta ao tamanho antigo logo depois de abrir: arruma duas vezes
+    foreach ($vez in 1, 2) {
+        for ($i = 0; $i -lt $n; $i++) {
+            $l = [int][Math]::Floor($i / $cols)
+            # a última linha ocupa a largura toda
+            $nesta = [Math]::Min($cols, $n - $l * $cols); $w = [int]($larg / $nesta); $h = [int]($alt / $linhas)
+            [Jan]::Por($minhas[$i], $x + ($i - $l * $cols) * $w - 7, $y + $l * $h, $w + 14, $h + 7)
+        }
+        if ($vez -eq 1) { Start-Sleep -Milliseconds 500 }
+    }
+}
+$minhas -join ','
+`;
+let abrindo: Promise<unknown> = Promise.resolve();
+let abertas: string[] = [];
+const doMeet: Record<string, string> = {}; // código do Meet -> janela
+
+/** abre o Meet no Chrome e reparte todas as análises no mesmo monitor; false = não deu, abra do jeito normal */
+export async function abrirMeet(ev: IpcMainInvokeEvent, link: string, monitor: number): Promise<boolean> {
+    const codigo = /^https:\/\/meet\.google\.com\/([a-z]{3}-[a-z]{4}-[a-z]{3})(?:[?#]|$)/.exec(link)?.[1];
+    const telas = screen.getAllDisplays().sort((a, b) => a.bounds.x - b.bounds.x || a.bounds.y - b.bounds.y);
+    if (process.platform !== "win32" || !codigo || telas.length < 2) return false;
+    const discord = BrowserWindow.fromWebContents(ev.sender), aqui = discord && screen.getDisplayMatching(discord.getBounds()).id;
+    // 0 = o primeiro monitor em que o Discord não está
+    const tela = telas[monitor - 1] ?? telas.find(t => t.id !== aqui)!, a = screen.dipToScreenRect(null, tela.workArea);
+    const agora = async () => {
+        const script = join(DATA_DIR, "painel-dividir-meet.ps1");
+        await mkdir(DATA_DIR, { recursive: true });
+        await writeFile(script, DIVIDIR);
+        const saida = await new Promise<string | null>(ok => execFile(join(process.env.SystemRoot ?? "C:\\Windows", "System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
+            ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, `https://meet.google.com/${codigo}`, [a.x, a.y, a.width, a.height].join(), abertas.join() || "0", doMeet[codigo] ?? "0"],
+            { windowsHide: true, timeout: 25_000, encoding: "utf8" }, (e, s) => ok(e ? null : s.trim())));
+        if (saida === null) return false;
+        const novas = saida.split(",").filter(Boolean), nova = novas.find(h => !abertas.includes(h));
+        if (nova) doMeet[codigo] = nova;
+        abertas = novas;
+        return novas.length > 0;
+    };
+    const vez = abrindo.then(agora, agora);
+    abrindo = vez.catch(() => { });
     return vez;
 }

@@ -179,6 +179,17 @@ const settings = definePluginSettings({
         default: "tela,telas,telinha,meet,call"
     },
 
+    dividirMeet: {
+        type: OptionType.BOOLEAN,
+        description: "Análise: abrir cada Meet em uma janela do Chrome e dividir o monitor entre elas (precisa de 2 monitores ou mais)",
+        default: true
+    },
+    monitorMeet: {
+        type: OptionType.NUMBER,
+        description: "Em qual monitor dividir os Meets, da esquerda para a direita (1, 2, 3). 0 = o primeiro em que o Discord não está",
+        default: 0
+    },
+
     canaisNaoFila: {
         type: OptionType.STRING,
         description: "Canais com isso no nome NUNCA são fila (chat, comandos...)",
@@ -849,7 +860,9 @@ function pedidoPor(m: any): string | undefined {
 function abrirLink(url: string) {
     const d = url.match(/discord(?:app)?\.com(\/channels\/[\w@]+\/\d+(?:\/\d+)?)/);
     if (d) return NavigationRouter.transitionTo(d[1]);
-    VencordNative.native.openExternal(url);
+    const normal = () => VencordNative.native.openExternal(url);
+    if (!settings.store.dividirMeet || !/^https:\/\/meet\.google\.com\//.test(url) || !(Native as any)?.abrirMeet) return normal();
+    Native.abrirMeet(url, settings.store.monitorMeet || 0).then(ok => { if (!ok) normal(); }, e => { log("erro ao dividir o Meet", e); normal(); });
 }
 
 function processarAnalise(message: any) {
