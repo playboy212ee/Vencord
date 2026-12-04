@@ -332,7 +332,7 @@ const settings = definePluginSettings({
 });
 
 /* ================= tipos e estado ================= */
-type Status = "pendente" | "ss" | "vencedor";
+type Status = "pendente" | "ss" | "vencedor" | "wo";
 
 interface Analise {
     channelId: string;
@@ -696,6 +696,13 @@ function ehFila(canal: any): boolean {
     return nomeDeFila(nome);
 }
 
+/** análise só existe em partida: #comandos, chat e ticket não contam, mesmo com call ou meet */
+function ehPartida(canal: any): boolean {
+    const nome: string = (canal?.name ?? "").toLowerCase();
+    if (!nome || canalNaoFila(canal) || lista(settings.store.ticketPalavras).some(p => nome.includes(p))) return false;
+    return ehFila(canal) || /\d/.test(nome);
+}
+
 const ordenadas = () => [...analises].sort((a, b) => a.pedidaEm - b.pedidaEm);
 const hora = (t: number) => new Date(t).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
 const mmss = (ms: number) => {
@@ -724,7 +731,7 @@ function salvarFilas() {
 }
 
 /* ================= análises ================= */
-const STATUS_TEXTO: Record<Status, string> = { pendente: "ANÁLISE", ss: "SS", vencedor: "VENCEDOR" };
+const STATUS_TEXTO: Record<Status, string> = { pendente: "ANÁLISE", ss: "SS", vencedor: "VENCEDOR", wo: "W.O." };
 
 function adicionar(a: Analise) {
     if (analises.some(x => x.channelId === a.channelId)) return;
@@ -740,7 +747,7 @@ function concluir(channelId: string) {
 
 function marcarEntrou(channelId: string) {
     const a = analises.find(x => x.channelId === channelId);
-    if (!a || a.entrouEm) return;
+    if (!a) return;
     a.entrouEm = Date.now();
     log(`entrou na call de #${a.canal}`);
     salvar(); atualizar();
@@ -806,6 +813,7 @@ function processarAnalise(message: any) {
     // "Call criada" e "Call já criada" sempre contam, além do que estiver na configuração
     const ehCall = /call\s+(j[aá]\s+)?criada/.test(texto);
     if (!ehCall && !lista(settings.store.palavras).some(p => texto.includes(p))) return;
+    if (!ehPartida(ChannelStore.getChannel(channelId))) return;
     pedirAnalise(message, pedidoPor(message));
 }
 
@@ -1387,6 +1395,9 @@ function etiquetasDoCanal(id: string): Etiqueta[] {
         const st = a.status ?? "pendente";
         // posição na fila de análises: quando a 1ª acaba, a 2ª vira 1ª
         const pos = st === "pendente" ? ordenadas().filter(x => (x.status ?? "pendente") === "pendente").findIndex(x => x.channelId === id) + 1 : 0;
+        // a última call em que você entrou e ainda não decidiu
+        if (a.entrouEm && st === "pendente" && !analises.some(x => (x.status ?? "pendente") === "pendente" && (x.entrouEm ?? 0) > a.entrouEm!))
+            out.push({ k: "st-aqui", txt: "AQUI", cls: "pm-tag-aqui", dica: "Você está nesta análise" });
         out.push({ k: "st-" + st, txt: pos ? `${STATUS_TEXTO[st]} ${pos}` : STATUS_TEXTO[st], cls: "pm-tag-" + st });
     }
     const f = filas[id];
@@ -1548,6 +1559,7 @@ const verificarCanais = seguro("verificarCanais", () => {
     const ids = new Set([...analises.map(a => a.channelId), ...tickets.map(t => t.channelId), ...historico.tickets.filter(t => !t.fim).map(t => t.channelId), ...Object.keys(filas)]);
     for (const id of ids) {
         if (canalFechado(id)) { fecharCanal(id, "verificação"); continue; }
+        if (analises.some(a => a.channelId === id) && !ehPartida(ChannelStore.getChannel(id))) concluir(id);
         // marcado como fila por engano (ex: #comandos, #bate-papo, #sua-partida-aqui)
         const c: any = ChannelStore.getChannel(id);
         if (filas[id] && (canalNaoFila(c) || (!filas[id].bot && c?.name && !nomeDeFila(c.name)))) {
@@ -2105,7 +2117,7 @@ function dadosResumo() {
         partidas: hoje.length, orgs, total: orgs.reduce((t, o) => t + o.total, 0), salas: orgs.reduce((t, o) => t + o.sala, 0),
         pagos: pagos.length, totalPago: pagos.reduce((t, p) => t + (p.valor ?? 0), 0),
         faltam, totalFalta: faltam.reduce((t, f) => t + (f.valor ?? 0), 0),
-        ss: dec.filter(d => d.status === "ss").length, venc: dec.filter(d => d.status === "vencedor").length
+        ss: dec.filter(d => d.status === "ss").length, venc: dec.filter(d => d.status === "vencedor").length, wo: dec.filter(d => d.status === "wo").length
     };
 }
 
@@ -2118,7 +2130,7 @@ function textoResumo(): string {
         `Falta pagar: ${d.faltam.length}${d.faltam.length ? ` (R$ ${reais(d.totalFalta)})` : ""}`
     ];
     if (d.salas) linhas.push(`Ganhei: R$ ${reais(d.salas)}`);
-    if (d.ss || d.venc) linhas.push(`Análises: ${d.ss + d.venc} (${d.ss} SS, ${d.venc} vencedor)`);
+    if (d.ss || d.venc || d.wo) linhas.push(`Análises: ${d.ss + d.venc + d.wo} (${d.ss} SS, ${d.venc} vencedor, ${d.wo} W.O.)`);
     for (const o of d.orgs) {
         linhas.push("", `${o.nome}: ${o.lst.length} partida${o.lst.length > 1 ? "s" : ""} · R$ ${reais(o.total)}${o.sala ? ` · ganhei R$ ${reais(o.sala)}` : ""}`);
         for (const p of o.lst) linhas.push(`${hora(p.v)} · ${nomeCurto(p.canal)} · ${p.valor ? `R$ ${reais(p.valor)}` : "?"}`);
@@ -2153,7 +2165,7 @@ function abrirResumo() {
     bloco("total em apostas", `R$ ${reais(d.total)}`, "pm-res-azul");
     bloco("filas pagas", d.pagos ? `${d.pagos} · R$ ${reais(d.totalPago)}` : "0", "pm-res-verde");
     bloco("falta pagar", d.faltam.length ? `${d.faltam.length} · R$ ${reais(d.totalFalta)}` : "0", d.faltam.length ? "pm-res-verm" : "");
-    bloco("análises", `${d.ss + d.venc}`);
+    bloco("análises", `${d.ss + d.venc + d.wo}`);
     const blocoSalas = bloco("você ganhou", `R$ ${reais(d.salas)}`, "pm-res-verde");
 
     const lst = el("div", "pm-res-lista");
@@ -2334,7 +2346,7 @@ function filasAtivas() {
         if (!f.ultima || Date.now() - f.ultima > 3 * 3_600_000 || canalFechado(id)) continue;
         const st = analises.find(a => a.channelId === id);
         const fase: Fase = f.pago || f.timer && !f.timer.parado ? "pagar"
-            : st ? st.status === "vencedor" ? "pagar" : "analise" : f.pixOk ? "jogando" : "pagamento";
+            : st ? st.status === "vencedor" || st.status === "wo" ? "pagar" : "analise" : f.pixOk ? "jogando" : "pagamento";
         out.push({ id, canal: ChannelStore.getChannel(id), fase, ultima: f.ultima });
     }
     // se der erro na lista de canais, o resto do painel continua
@@ -2541,7 +2553,7 @@ const desenharPainel = seguro("desenharPainel", () => {
 
         const bts = el("div", "pm-bts");
         const entrar = el("button", a.entrouEm ? "pm-entrar pm-entrou" : "pm-entrar",
-            !a.link ? "Sem link" : a.entrouEm ? `✓ Na call · ${hora(a.entrouEm)}` : "Entrar na call");
+            !a.link ? "Sem link" : a.entrouEm ? "✓ Na call" : "Entrar");
         if (a.link) {
             entrar.title = a.entrouEm ? `Você entrou às ${hora(a.entrouEm)} — clique para entrar de novo` : "Entrar na call";
             entrar.onclick = () => { abrirLink(a.link!); marcarEntrou(a.channelId); };
@@ -2551,7 +2563,9 @@ const desenharPainel = seguro("desenharPainel", () => {
         ss.onclick = () => mudarStatus(a.channelId, "ss");
         const venc = el("button", undefined, "Vencedor");
         venc.onclick = () => mudarStatus(a.channelId, "vencedor");
-        bts.append(entrar, ss, venc);
+        const wo = el("button", undefined, "W.O.");
+        wo.onclick = () => mudarStatus(a.channelId, "wo");
+        bts.append(entrar, wo, venc, ss);
 
         item.append(cima, bts);
         corpo.append(item);
@@ -3108,8 +3122,8 @@ const CSS = `
 .pm-hora { font-size: 10px; flex-shrink: 0; color: #80848e; margin-left: auto; }
 .pm-x { font-size: 10px; color: #6d6f78; cursor: pointer; padding: 0 2px; }
 .pm-x:hover { color: #f23f43; }
-.pm-bts { display: flex; gap: 5px; margin-top: 5px; }
-.pm-bts button { background: #2b2d31; color: #fff; border: 1px solid #3f4147; border-radius: 6px; padding: 3px 6px; cursor: pointer; font-size: 11px; font-weight: 600; }
+.pm-bts { display: flex; gap: 4px; margin-top: 5px; }
+.pm-bts button { background: #2b2d31; color: #fff; border: 1px solid #3f4147; border-radius: 6px; padding: 3px 5px; white-space: nowrap; cursor: pointer; font-size: 11px; font-weight: 600; }
 .pm-bts button:hover:not(:disabled) { filter: brightness(1.25); }
 .pm-bts button:disabled { opacity: .45; cursor: default; }
 .pm-bts .pm-entrar { flex: 1; background: #3c45a5; border-color: #5865f2; }
@@ -3140,6 +3154,8 @@ const CSS = `
 .pm-tag-pendente { cursor: default; }
 .pm-tag-ss { background: #f23f43; color: #fff; cursor: default; }
 .pm-tag-vencedor { background: #23a55a; color: #fff; cursor: default; }
+.pm-tag-wo { background: #5865f2; color: #fff; cursor: default; }
+.pm-tag-aqui { background: #fff; color: #111; cursor: default; padding: 0 5px; }
 .pm-tag-timer { background: #1e1f22; color: #f0b232; border-color: #f0b232; }
 .pm-tag-pagar { background: #23a55a; color: #fff; }
 .pm-tag-pago { background: #2b2d31; color: #b5bac1; border-color: #4e5058; }
