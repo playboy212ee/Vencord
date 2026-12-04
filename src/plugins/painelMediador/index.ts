@@ -828,13 +828,18 @@ function ehVitoria(m: any): boolean {
 }
 
 /* Bots que confirmam o Pix só com imagem (ex: Quebrada AutoMed): o jogador escreve "pago Fulano" e o bot reage com ✔ */
-const PAGO_RE = /^\s*(pago|paguei|pix feito)(?![\p{L}\p{N}])/iu;
+const PAGO_RE = /^\s*(pago|paguei|pg|pix feito)(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])(pago|paguei|pg)\s*$/iu; // "pago Fulano" ou "Fulano pg"
+const COBRANCA_RE = /como confirmar (o )?seu pagamento|valor a ser pago/i; // cartão que esse bot manda quando a partida fecha
+const SALA_RE = /pagamento confirmado|sala (foi )?(criada|liberada|iniciada)|partida iniciando/i;
 const CHECK_RE = /check|certo|confirm|verific|aprov|✅|✔|☑/i;
 const ditos = new Map<string, string>(); // mensagem "pago ..." -> quem disse que pagou
 
-const quemPagou = (m: any) => `${m.author?.id}:${limparTexto(m.content)}`;
+const dissePago = (m: any) => !m.author?.bot && (PAGO_RE.test(m.content ?? "") || temImagem(m));
+/** comprovante em imagem fica sem texto: "id:" */
+const quemPagou = (m: any) => `${m.author?.id}:${PAGO_RE.test(m.content ?? "") ? limparTexto(m.content) : ""}`;
+const textoDoBot = (m: any) => [m.content, textoDasEmbeds(m), ...textoDosComponentes(m.components)].join("\n");
 function anotarPago(m: any) {
-    if (m.author?.bot || !PAGO_RE.test(m.content ?? "")) return;
+    if (!dissePago(m)) return;
     ditos.set(m.id, quemPagou(m));
     if (ditos.size > 300) ditos.delete(ditos.keys().next().value!);
 }
@@ -842,7 +847,9 @@ function confirmarPago(channelId: string, dito: string) {
     const canal: any = ChannelStore.getChannel(channelId);
     if (!canal || ignorado(canal.guild_id) || !ehFila(canal)) return;
     const f: Fila = filas[channelId] ??= { hist: {}, nome: canal.name };
-    if (f.pixOk || f.pagos?.includes(dito)) return; // o mesmo pagamento não conta duas vezes
+    // o mesmo pagamento não conta duas vezes, nem a imagem e o "pago" da mesma pessoa
+    const dono = dito.split(":")[0] + ":";
+    if (f.pixOk || f.pagos?.some(p => p === dito || p.startsWith(dono) && (p === dono || dito === dono))) return;
     (f.pagos ??= []).push(dito);
     f.bot = true;
     if (f.pagos.length >= 2) { f.pixOk = true; delete f.pix; delete f.reembolso; } else f.pix = "1/2";
@@ -850,12 +857,12 @@ function confirmarPago(channelId: string, dito: string) {
     salvarFilas(); agendarMarcacao();
 }
 /** fila que acabou de abrir ("fila・(Full Ump Xm8)-649"): ninguém pagou ainda */
-function abriuFila(canal: any) {
+function abriuFila(canal: any, cobrou = false) {
     if (!canal?.guild_id || ignorado(canal.guild_id) || !/^[^\p{L}\p{N}]*fila(?![\p{L}\p{N}]).*\d+\D*$/iu.test(canal.name ?? "") || !ehFila(canal)) return;
     const f: Fila = filas[canal.id] ??= { hist: {}, nome: canal.name };
-    if (f.pix || f.pixOk || f.pagos || f.v) return;
+    if (f.pix || f.pixOk || f.pagos || f.v || f.vencedor || f.pago) return;
     const inicio = f.ini ?? Number(BigInt(canal.id) >> 22n) + 1420070400000;
-    if (Date.now() - inicio > 15 * 60_000) return; // já estava rolando: não dá para saber
+    if (!cobrou && Date.now() - inicio > 15 * 60_000) return; // já estava rolando: não dá para saber
     f.pix = "0/2";
     f.ultima ??= Date.now();
     salvarFilas(); agendarMarcacao();
@@ -904,7 +911,8 @@ function processarFila(m: any) {
     if (agora > (f.ultima ?? 0)) f.ultima = agora;
 
     if (autor.bot && lerCartao(m, f, canal)) mudou = true;
-    abriuFila(canal);
+    // o tópico pode ser antigo: o que vale é o bot ter trocado o nome (tipo 4) ou cobrado agora
+    abriuFila(canal, m.type === 4 || !!autor.bot && COBRANCA_RE.test(textoDoBot(m)));
     anotarPago(m);
     // aposta em que te marcaram (conta uma vez por partida)
     if (eu && canal && !f.marcado && autor.id !== eu && (m.mentions ?? []).some((u: any) => (u?.id ?? u) === eu)) {
@@ -2618,7 +2626,7 @@ function trocarComando(channelId: string, msg: { content: string; }) {
     if (r && (ChannelStore.getChannel(channelId) as any)?.guild_id) msg.content = r.texto;
 }
 
-/** todo envio do Discord passa por aqui; assim não depende de encaixe no código da caixa de mensagem */
+/** reserva, se o encaixe na caixa de mensagem (patches) parar de funcionar */
 let enviarOriginal: ((...a: any[]) => any) | null = null;
 function ligarComandos() {
     if (enviarOriginal) return;
@@ -3276,6 +3284,20 @@ export default definePlugin({
         estilo = null;
     },
 
+    // troca o comando pela resposta assim que você aperta Enter
+    patches: [{
+        find: ".handleSendMessage,onResize:",
+        replacement: {
+            match: /(?<=handleSendMessage=async \i=>\{let\{value:(\i),.{0,300}?0===\()\1=\1\.trim\(\)/,
+            replace: "$1=$self.comandoDigitado($1.trim(),this.props.channel)"
+        }
+    }],
+    comandoDigitado(texto: string, canal: any): string {
+        const msg = { content: texto };
+        if (canal?.id) seguro("comando da resposta", trocarComando)(canal.id, msg);
+        return msg.content;
+    },
+
     flux: {
         MESSAGE_CREATE: seguro("MESSAGE_CREATE", ({ message, optimistic }: any) => {
             if (optimistic || !message?.channel_id || ignorado((ChannelStore.getChannel(message.channel_id) as any)?.guild_id)) return;
@@ -3313,7 +3335,9 @@ export default definePlugin({
             if (!carregado || !channelId || !messages?.length) return;
             recuperarVitoria(channelId, messages);
             // ✔ que o bot deu antes de você abrir a fila
-            for (const m of messages) if (!m.author?.bot && PAGO_RE.test(m.content ?? "") && new Date(m.timestamp).getTime() >= (filas[channelId]?.ini ?? Date.now() - 12 * 3_600_000)
+            const desde = filas[channelId]?.ini ?? 0, doBot = messages.filter((m: any) => m.author?.bot && new Date(m.timestamp).getTime() >= desde - 60_000).map(textoDoBot);
+            if (doBot.some((t: string) => COBRANCA_RE.test(t)) && !doBot.some((t: string) => SALA_RE.test(t))) abriuFila(ChannelStore.getChannel(channelId), true);
+            for (const m of messages) if (dissePago(m) && new Date(m.timestamp).getTime() >= (filas[channelId]?.ini ?? Date.now() - 12 * 3_600_000)
                 && (m.reactions ?? []).some((x: any) => CHECK_RE.test(x.emoji?.name ?? ""))) confirmarPago(channelId, quemPagou(m));
         }),
         CHANNEL_SELECT: seguro("CHANNEL_SELECT", ({ channelId }: any) => {
@@ -3331,6 +3355,7 @@ export default definePlugin({
         THREAD_UPDATE: seguro("THREAD_UPDATE", ({ channel }: any) => {
             const meta = channel?.threadMetadata ?? channel?.thread_metadata;
             if (meta?.archived || meta?.locked) fecharCanal(channel?.id, "tópico fechado");
+            else if (carregado && channel?.id && channel.name) canalRenomeado(channel.id, channel.name);
         }),
         THREAD_MEMBERS_UPDATE: seguro("THREAD_MEMBERS_UPDATE", (ev: any) => {
             const eu = UserStore.getCurrentUser()?.id;
