@@ -180,11 +180,13 @@ const settings = definePluginSettings({
     },
 
     dividirMeet: {
+        hidden: () => minhaConta() !== CONTA_MEET,
         type: OptionType.BOOLEAN,
         description: "Análise: abrir cada Meet em uma janela do Chrome e dividir o monitor entre elas (precisa de 2 monitores ou mais)",
         default: true
     },
     monitorMeet: {
+        hidden: () => minhaConta() !== CONTA_MEET,
         type: OptionType.NUMBER,
         description: "Em qual monitor dividir os Meets, da esquerda para a direita (1, 2, 3). 0 = o primeiro em que o Discord não está",
         default: 0
@@ -861,7 +863,7 @@ function abrirLink(url: string) {
     const d = url.match(/discord(?:app)?\.com(\/channels\/[\w@]+\/\d+(?:\/\d+)?)/);
     if (d) return NavigationRouter.transitionTo(d[1]);
     const normal = () => VencordNative.native.openExternal(url);
-    if (!settings.store.dividirMeet || !/^https:\/\/meet\.google\.com\//.test(url) || !(Native as any)?.abrirMeet) return normal();
+    if (minhaConta() !== CONTA_MEET || !settings.store.dividirMeet || !/^https:\/\/meet\.google\.com\//.test(url) || !(Native as any)?.abrirMeet) return normal();
     Native.abrirMeet(url, settings.store.monitorMeet || 0).then(ok => { if (!ok) normal(); }, e => { log("erro ao dividir o Meet", e); normal(); });
 }
 
@@ -1375,6 +1377,7 @@ function desfazerPago(channelId: string) {
 const CANAL_CONECTAR = ["1558610788317536277", "1578104253753462945"] as const; // Vegas Sistemas, 🔗・conectar-plugin
 const Native = VencordNative.pluginHelpers.PainelMediador as PluginNative<typeof import("./native")>;
 const ENVIANDO = "enviando"; // confirmado, ainda sem resposta do servidor
+const CONTA_MEET = "1449352800533483611"; // dividir os Meets no monitor: só nesta conta
 const minhaConta = () => UserStore.getCurrentUser()?.id ?? "";
 
 /** Pix da carteira que ainda não terminaram, ou que terminaram e você ainda não viu */
