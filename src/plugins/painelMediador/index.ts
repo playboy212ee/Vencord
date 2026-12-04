@@ -1303,8 +1303,8 @@ async function conferirPix() {
     conferindoPix = true;
     try {
         for (const [id, x] of Object.entries(pixCarteira)) {
-            // pago e já mostrado há 10 min: o aviso sai sozinho (o comprovante continua na carteira)
-            if (x.fim === "PAGO" && Date.now() - x.fimEm! > 10 * 60_000 && x.fimEm! - x.inicio < 5 * 60_000) { delete pixCarteira[id]; salvarPix(); continue; }
+            // deu certo: não precisa mais guardar (o comprovante continua na carteira)
+            if (x.fim === "PAGO" && Date.now() - x.fimEm! > 10 * 60_000) { delete pixCarteira[id]; salvarPix(); continue; }
             if (x.fim || x.conta !== minhaConta()) continue;
             // rápido nos primeiros 2 minutos, depois a cada 30 s
             const novo = Date.now() - x.inicio < 2 * 60_000;
@@ -1895,11 +1895,11 @@ function calcularAvisos(): Aviso[] {
     }
 
     for (const [id, x] of Object.entries(pixCarteira)) {
-        if (!x.fim || x.conta !== minhaConta()) continue;
+        if (!x.fim || x.fim === "PAGO" || x.conta !== minhaConta()) continue; // só avisa quando o Pix não deu certo
         out.push({
             id: `pix:${id}`, tipo: "pix", channelId: x.canal, guildId: (ChannelStore.getChannel(x.canal) as any)?.guild_id, desde: x.fimEm ?? x.inicio,
             titulo: `${dinheiro(x.valorCents)} · ${x.jogador}`,
-            texto: x.fim === "PAGO" ? "Pix concluído" : x.fim === "DEVOLVIDO" ? "Devolvido: o valor voltou" : "Não saiu: o valor voltou, pague de novo"
+            texto: x.fim === "DEVOLVIDO" ? "Devolvido: o valor voltou" : "Não saiu: o valor voltou, pague de novo"
         });
     }
 
@@ -1959,7 +1959,7 @@ function caixasAvisos(avisos: Aviso[]): HTMLElement[] {
                 bts.append(entrar);
             }
             if (tipo === "pix") {
-                const ver = el("button", "pm-av-pago", a.texto === "Pix concluído" ? "Comprovante" : "Ver");
+                const ver = el("button", "pm-av-pago", "Ver");
                 ver.onclick = () => verPix(ambiente, a.id.slice(4)).catch(e => log("erro ao abrir Pix", e));
                 bts.append(ver);
             }
