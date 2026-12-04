@@ -3059,8 +3059,26 @@ function botaoRapidasNaBarra() {
             c.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); abrirMinhaCarteira(); };
             barra.prepend(c);
         }
+        // só em fila: cobrar a nova sala
+        const sala = barra.querySelector(".pm-sala-bt"), aberto: any = ChannelStore.getChannel(SelectedChannelStore.getChannelId());
+        if (!aberto?.guild_id || !ehFila(aberto)) sala?.remove();
+        else if (!sala) {
+            const q = el("button", "pm-rap-bt pm-sala-bt");
+            q.type = "button";
+            q.title = "Cobrar nova sala (botão direito: mudar valor e chave)";
+            q.setAttribute("aria-label", "Cobrar nova sala");
+            q.innerHTML = '<svg width="22" height="22" viewBox="0 0 24 24"><path fill="currentColor" d="M3 3h8v8H3V3Zm2 2v4h4V5H5Zm8-2h8v8h-8V3Zm2 2v4h4V5h-4ZM3 13h8v8H3v-8Zm2 2v4h4v-4H5Zm8-2h3v3h-3v-3Zm5 0h3v3h-3v-3Zm-5 5h3v3h-3v-3Zm5 0h3v3h-3v-3Z"/></svg>';
+            const abrir = (ev: Event, mudar: boolean) => {
+                ev.preventDefault(); ev.stopPropagation();
+                const canal: any = ChannelStore.getChannel(SelectedChannelStore.getChannelId());
+                if (canal?.guild_id) clicarSala(canal, mudar);
+            };
+            q.onclick = ev => abrir(ev, false);
+            q.oncontextmenu = ev => abrir(ev, true);
+            barra.prepend(q);
+        }
         const temApi = barra.querySelector('[aria-label="Respostas rápidas"]:not(.pm-rap-bt)');
-        const nosso = barra.querySelector(".pm-rap-bt:not(.pm-cart-bt)");
+        const nosso = barra.querySelector(".pm-rap-bt:not(.pm-cart-bt):not(.pm-sala-bt)");
         if (!settings.store.respostasRapidas || temApi) { nosso?.remove(); continue; }
         if (nosso) continue;
         const bt = el("button", "pm-rap-bt");
