@@ -20,14 +20,16 @@ import gitHash from "~git-hash";
 import { ChatBarButton, ChatBarButtonFactory } from "@api/ChatButtons";
 import { NavContextMenuPatchCallback } from "@api/ContextMenu";
 import * as DataStore from "@api/DataStore";
+import { updateMessage } from "@api/MessageUpdater";
 import { definePluginSettings } from "@api/Settings";
 import { checkForUpdates, update } from "@utils/updater";
 import { insertTextIntoChatInputBox, sendMessage } from "@utils/discord";
 import definePlugin, { IconComponent, OptionType, PluginNative } from "@utils/types";
 import { abrirCarteira, type Ambiente, CARTEIRA_CSS, confirmarPix, dinheiro, ErroApi, FINAIS, type FilaParaPagar, type Pagamento, pagarFilas, verPix } from "./carteiraJanela";
+import { lerModo, type Modo, porEmojis, regraVale, semDados, semMencoes, TIPOS_REGRA, type TipoRegra } from "./regrasIA";
 import { type Pedacos, Sincronia } from "./sincronia";
 import { abrirJanelaQr, type Chave, fecharQr, lerValor, QR_CSS, reais } from "./qrJanela";
-import { ChannelStore, DraftType, GuildChannelStore, GuildMemberStore, GuildStore, Menu, MessageActions, MessageStore, NavigationRouter, React, ReadStateStore, SelectedChannelStore, SelectedGuildStore, showToast, UploadHandler, UserStore } from "@webpack/common";
+import { ChannelStore, DraftType, EmojiStore, GuildChannelStore, GuildMemberStore, GuildStore, Menu, MessageActions, MessageStore, NavigationRouter, Parser, React, ReadStateStore, RestAPI, SelectedChannelStore, SelectedGuildStore, showToast, UploadHandler, UserStore } from "@webpack/common";
 
 const TAG = "[PainelMediador]";
 const STORE_KEY = "PainelMediador_analises";
@@ -40,6 +42,7 @@ const LIDOS_KEY = "PainelMediador_avisosLidos";
 const PIX_KEY = "PainelMediador_pixCarteira";
 const SERVS_KEY = "PainelMediador_servidores";
 const SALAS_KEY = "PainelMediador_salas";
+const REGRAS_KEY = "PainelMediador_regrasIA";
 const SINC_KEY = "PainelMediador_sincronia";
 const POS_KEY = "PainelMediador_posicao";
 const RAPIDAS_PADRAO: { nome?: string; texto: string; }[] = [];
@@ -136,6 +139,17 @@ const settings = definePluginSettings({
         default: ""
     },
 
+    analisePorPalavra: {
+        type: OptionType.BOOLEAN,
+        description: "Análise: contar também quando um jogador pedir tela na fila (\"tela fulano\", \"meet\", \"call\"...)",
+        default: false
+    },
+    palavrasAnalise: {
+        type: OptionType.STRING,
+        description: "Palavras do jogador que contam como pedido de análise (só com a opção acima ligada)",
+        default: "tela,telas,telinha,meet,call"
+    },
+
     canaisNaoFila: {
         type: OptionType.STRING,
         description: "Canais com isso no nome NUNCA são fila (chat, comandos...)",
@@ -195,6 +209,16 @@ const settings = definePluginSettings({
         type: OptionType.STRING,
         description: "Comando que o botão 'Setar vitória' responde",
         default: ".v"
+    },
+    botaoIA: {
+        type: OptionType.BOOLEAN,
+        description: "Mostrar botão 'Responder com IA' nas perguntas dos jogadores (marque os canais de regras: botão direito no canal)",
+        default: true
+    },
+    iaDireto: {
+        type: OptionType.BOOLEAN,
+        description: "IA: enviar a resposta na hora, sem mostrar antes",
+        default: false
     },
     respostasRapidas: {
         type: OptionType.BOOLEAN,
@@ -352,6 +376,8 @@ interface Fila {
     rvPor?: string;                                  // quem pediu o RV que vale
     marcado?: boolean;                               // te marcaram nessa aposta
     jog?: string[];                                  // os 2 jogadores
+    modo?: string;                                   // "1x1", "2x2"... (para a IA saber quais regras valem)
+    gelo?: "infinito" | "normal";
     val?: number;                                    // "Recebe: R$ 2,00" do bot
     pagos?: string[];                                // "pago fulano" que o bot confirmou com ✔ (bot que só manda imagem)
     ini?: number;                                    // o canal virou essa partida nessa hora (as mensagens de antes são de outra)
@@ -779,7 +805,11 @@ function processarAnalise(message: any) {
     // "Call criada" e "Call já criada" sempre contam, além do que estiver na configuração
     const ehCall = /call\s+(j[aá]\s+)?criada/.test(texto);
     if (!ehCall && !lista(settings.store.palavras).some(p => texto.includes(p))) return;
+    pedirAnalise(message, pedidoPor(message));
+}
 
+function pedirAnalise(message: any, por?: string) {
+    const channelId = message.channel_id;
     // pediram análise -> o prazo de pagar daquele canal para
     const f = filas[channelId];
     if (f?.timer && !f.timer.parado) {
@@ -804,7 +834,7 @@ function processarAnalise(message: any) {
         canal: canal?.name ?? channelId,
         pedidaEm: message.timestamp ? Date.parse(message.timestamp) || Date.now() : Date.now(),
         link,
-        pedidoPor: pedidoPor(message)
+        pedidoPor: por
     });
 }
 
@@ -820,6 +850,11 @@ function lerCartao(m: any, f: Fila, canal: any): boolean {
     let mudou = false;
     const x = !f.val && RECEBE_RE.exec(textoDaMensagem(m, false));
     if (x) { f.val = parseFloat(x[1].replace(/\./g, "").replace(",", ".")); mudou = true; }
+    if (!f.modo || !f.gelo) {
+        const t = lerModo(textoDoBot(m));
+        if (!f.modo && t.modo) { f.modo = t.modo; mudou = true; }
+        if (!f.gelo && t.gelo) { f.gelo = t.gelo; mudou = true; }
+    }
     if (!f.jog) {
         const ids = idsDaMensagem(m).filter(id => id !== minhaConta() && id !== m.author.id && !(UserStore.getUser(id) as any)?.bot);
         const nomes = ids.map(id => { const u = (m.mentions ?? []).find((y: any) => y?.id === id); return nomeDe(id, canal?.guild_id) ?? u?.global_name ?? u?.username; }).filter(Boolean);
@@ -1052,6 +1087,10 @@ function processarFila(m: any) {
         if (pedeCriar || temPalavra(texto, settings.store.palavrasRecriar)) { f.recriar ??= agora; mudou = true; }
     }
 
+    // "tela fulano", "meet", "call": o jogador pediu análise (opção que vem desligada)
+    if (settings.store.analisePorPalavra && texto && !f.v && !f.pago && temPalavra(texto, settings.store.palavrasAnalise)
+        && !analises.some(a => a.channelId === m.channel_id)) pedirAnalise(m, nomeDe(autor.id, canal?.guild_id) ?? autor.username);
+
     // histórico (print) + chave pix do mesmo jogador -> começa o prazo de pagar
     const h = f.hist[autor.id] ??= {};
     // print junto com texto pedindo tela/meet/call não é histórico (ex: print do meet)
@@ -1126,6 +1165,7 @@ const orgDe = (guildId: string) => ({ org: GuildStore.getGuild(guildId)?.name ??
 let historico: { pagos: Pago[]; decisoes: Decisao[]; partidas: Partida[]; marcadas: Marcada[]; tickets: TicketFeito[]; } = historicoVazio();
 let servs: Record<string, number> = {};  // escolhidos no site: 0 = o plugin ignora esse servidor
 const ignorado = (guildId?: string) => !!guildId && servs[guildId] === 0;
+let regrasIA: Record<string, TipoRegra> = {}; // canal de regras -> para quais partidas vale
 let salas: Record<string, string> = {};  // quanto você ganha por fila em cada servidor
 
 function salvarHistorico() {
@@ -1551,6 +1591,7 @@ function lerPainel(): Pedacos {
     for (const d of historico.decisoes) o[`dc:${d.em}`] = JSON.stringify(d);
     for (const [k, v] of Object.entries(golpistas)) o[`go:${k}`] = JSON.stringify(v);
     for (const [k, v] of Object.entries(servs)) o[`sv:${k}`] = JSON.stringify(v);
+    for (const [k, v] of Object.entries(regrasIA)) o[`rg:${k}`] = JSON.stringify(v);
     if (Object.keys(salas).length) o["cf:salas"] = JSON.stringify(salas);
     if (respostas.length) o["cf:respostas"] = JSON.stringify(respostas);
     return o;
@@ -1578,6 +1619,7 @@ function aplicarPedaco(k: string, v: string | null, primeira = false) {
         case "tf": historico.tickets = historico.tickets.filter(p => `${p.channelId}:${p.em}` !== k.slice(3)); if (x) historico.tickets.push(x); return;
         case "dc": historico.decisoes = historico.decisoes.filter(d => String(d.em) !== a); if (x) historico.decisoes.push(x); return;
         case "go": return por(golpistas, a);
+        case "rg": return por(regrasIA, a);
         case "sv":
             por(servs, a);
             if (x === 0) {
@@ -1615,6 +1657,7 @@ function salvarPainel() {
     DataStore.set(GOLPE_KEY, golpistas).catch(e => log("erro ao salvar golpistas", e));
     DataStore.set(RAPIDAS_KEY, respostas).catch(e => log("erro ao salvar respostas rápidas", e));
     DataStore.set(SALAS_KEY, salas).catch(e => log("erro ao salvar salas", e));
+    salvarRegras();
     DataStore.set(SERVS_KEY, servs).catch(e => log("erro ao salvar servidores", e));
     atualizar();
 }
@@ -1656,7 +1699,7 @@ async function conferirConta() {
         const guardado = await DataStore.get<{ painel: Pedacos; base: Pedacos | null; }>(`${SINC_KEY}_${conta}`);
         if (antiga) {
             await DataStore.set(`${SINC_KEY}_${antiga}`, { painel: lerPainel(), base });
-            filas = {}; analises = []; tickets = []; lidos = {}; pixCarteira = {}; historico = historicoVazio(); servs = {};
+            filas = {}; analises = []; tickets = []; lidos = {}; pixCarteira = {}; historico = historicoVazio(); servs = {}; regrasIA = {};
             // conta nova neste PC começa com os jogadores marcados e as frases que já estavam aqui
             if (guardado) { golpistas = {}; respostas = []; salas = {}; }
             for (const [k, v] of Object.entries(guardado?.painel ?? {})) aplicarPedaco(k, v);
@@ -2899,6 +2942,138 @@ function BotaoVitoria({ message }: { message: any; }) {
         React.createElement("button", { className: "pm-vitoria", onClick: clicar, disabled: !!estado && estado !== "erro" }, rotulo));
 }
 
+/* ================= resposta com IA ================= */
+const salvarRegras = () => DataStore.set(REGRAS_KEY, regrasIA).catch(e => log("erro ao salvar canais de regras", e));
+
+/** botão direito no canal -> Regras da IA */
+const menuRegras: NavContextMenuPatchCallback = (children, { channel }: any) => {
+    if (!channel?.guild_id || !settings.store.botaoIA) return;
+    const marcar = (t?: TipoRegra) => {
+        if (t) regrasIA[channel.id] = t; else delete regrasIA[channel.id];
+        delete regrasLidas[channel.id];
+        salvarRegras();
+        showToast({ text: t ? `#${channel.name}: regras para a IA` : `#${channel.name} não é mais canal de regras`, variant: "success" });
+    };
+    const item = (id: string, label: string, t?: TipoRegra) => React.createElement(Menu.MenuRadioItem, {
+        id: `pm-regras-${id}`, key: id, group: "pm-regras", label, checked: regrasIA[channel.id] === t, action: () => marcar(t)
+    });
+    children.push(React.createElement(Menu.MenuItem, { id: "pm-regras", label: "Regras da IA" },
+        item("nao", "Não é canal de regras"), ...TIPOS_REGRA.map(([t, nome]) => item(t, nome, t))));
+};
+
+interface Regras { texto: string; imgs: string[]; em: number; }
+const regrasLidas: Record<string, Regras> = {};
+/** lê o canal de regras só quando você pede uma resposta, e guarda por 30 min */
+async function lerRegras(id: string): Promise<Regras> {
+    if (regrasLidas[id] && Date.now() - regrasLidas[id].em < 30 * 60_000) return regrasLidas[id];
+    const { body } = await RestAPI.get({ url: `/channels/${id}/messages`, query: { limit: 100 } });
+    const msgs: any[] = [...body].reverse(), imgs: string[] = [];
+    const fotos = (lst: any[] | undefined) => {
+        for (const c of lst ?? []) {
+            for (const i of [c?.media, ...(c?.items ?? []).map((x: any) => x?.media)]) if (i?.url) imgs.push(i.url);
+            fotos(c?.components);
+            if (c?.accessory) fotos([c.accessory]);
+        }
+    };
+    for (const m of msgs) {
+        for (const a of m.attachments ?? []) if (/^image/.test(a.content_type ?? "")) imgs.push(a.url);
+        for (const e of m.embeds ?? []) if (e.image?.proxy_url ?? e.image?.url) imgs.push(e.image.proxy_url ?? e.image.url);
+        fotos(m.components);
+    }
+    const texto = semMencoes(msgs.map(m => [textoDoBot(m), ...(m.message_snapshots ?? []).map((x: any) => textoDoBot(x.message ?? {}))].join("\n").trim()).filter(Boolean).join("\n\n"));
+    return regrasLidas[id] = { texto: texto.slice(0, 25_000), imgs: imgs.slice(0, 8), em: Date.now() };
+}
+
+/** 1x1 ou 2x2, gelo infinito ou normal: nome da fila, cartão do bot ou nome do canal onde ela está */
+function modoDaFila(canal: any, msgs: any[]): Modo {
+    const f = filas[canal.id], out: Modo = { modo: f?.modo, gelo: f?.gelo };
+    const bots = msgs.filter(m => m.author?.bot && new Date(m.timestamp).getTime() >= (f?.ini ?? 0)).map(textoDoBot);
+    for (const t of [canal.name, ...bots, (ChannelStore.getChannel(canal.parent_id) as any)?.name]) {
+        const x = lerModo(t ?? "");
+        out.modo ??= x.modo; out.gelo ??= x.gelo;
+    }
+    return out;
+}
+
+async function perguntarIA(message: any): Promise<string> {
+    const canal: any = ChannelStore.getChannel(message.channel_id), eu = minhaConta();
+    const doServidor = Object.entries(regrasIA).filter(([id]) => (ChannelStore.getChannel(id) as any)?.guild_id === canal.guild_id);
+    if (!doServidor.length) throw new Error("Primeiro marque o canal de regras deste servidor: botão direito no canal → Regras da IA.");
+    const msgs: any[] = (MessageStore.getMessages(canal.id) as any)?.toArray?.() ?? [];
+    const modo = modoDaFila(canal, msgs), valem = doServidor.filter(([, t]) => regraVale(t, modo));
+    const regras = await Promise.all((valem.length ? valem : doServidor).slice(0, 6).map(async ([id, t]) => {
+        const { texto, imgs } = await lerRegras(id);
+        return { nome: `${(ChannelStore.getChannel(id) as any)?.name} — ${TIPOS_REGRA.find(x => x[0] === t)?.[1]}`, texto, imgs };
+    }));
+    if (!regras.some(x => x.texto || x.imgs.length)) throw new Error("O canal de regras marcado está vazio.");
+    // sem Nitro, emoji animado sairia como texto
+    const nitro = !!(UserStore.getCurrentUser() as any)?.premiumType;
+    const emojis: any[] = (EmojiStore.getGuildEmoji(canal.guild_id) ?? []).filter((e: any) => e.available !== false && (nitro || !e.animated));
+    const r = await ambiente.api("POST", "/api/ia", {
+        pergunta: semDados(textoComEncaminhadas(message)), quem: nomeDe(message.author.id, canal.guild_id),
+        tipo: [modo.modo, modo.gelo && `gelo ${modo.gelo}`, canal.name].filter(Boolean).join(", "),
+        regras, emojis: emojis.map(e => e.name),
+        conversa: msgs.filter(m => m.id !== message.id).slice(-15).map(m => ({
+            quem: m.author?.id === eu ? "Mediador" : m.author?.bot ? "Bot" : nomeDe(m.author?.id, canal.guild_id) ?? "Jogador", texto: semDados(textoDoBot(m)).trim().slice(0, 400)
+        })).filter(x => x.texto)
+    });
+    return porEmojis(r.texto, emojis);
+}
+
+const pedidasIA = new Set<string>();             // mensagens escolhidas no botão direito
+const respostasIA = new Map<string, string>();   // a mensagem some e volta quando você rola a tela
+const menuMensagem: NavContextMenuPatchCallback = (children, { message }: any) => {
+    if (!settings.store.botaoIA || !message || message.author?.bot || message.author?.id === minhaConta() || !(ChannelStore.getChannel(message.channel_id) as any)?.guild_id || !textoComEncaminhadas(message)) return;
+    children.push(React.createElement(Menu.MenuItem, {
+        id: "pm-ia", label: "Responder com IA", action: () => { pedidasIA.add(message.id); updateMessage(message.channel_id, message.id); }
+    }));
+};
+
+function BotaoIA({ message }: { message: any; }) {
+    const [texto, setTexto] = React.useState(respostasIA.get(message.id) ?? "");
+    const [estado, setEstado] = React.useState<"" | "pensando" | "enviando" | "ok">("");
+    const [erro, setErro] = React.useState("");
+    const guardar = (t: string) => { if (t) respostasIA.set(message.id, t); else respostasIA.delete(message.id); setTexto(t); };
+
+    const enviar = async (t: string) => {
+        setEstado("enviando");
+        try {
+            const canal: any = ChannelStore.getChannel(message.channel_id);
+            await sendMessage(message.channel_id, { content: t }, true, {
+                messageReference: { guild_id: canal?.guild_id, channel_id: message.channel_id, message_id: message.id }
+            } as any);
+            guardar("");
+            setEstado("ok");
+        } catch (e) {
+            log("erro ao enviar resposta da IA", e);
+            guardar(t); setEstado(""); setErro("Não deu para enviar. Tente de novo.");
+        }
+    };
+    const pedir = async () => {
+        setErro(""); setEstado("pensando");
+        try {
+            const t = await perguntarIA(message);
+            if (settings.store.iaDireto) return await enviar(t);
+            guardar(t);
+        } catch (e: any) {
+            log("erro na IA", e);
+            setErro(e?.code === "HTTP_401" ? "Conecte a carteira primeiro: botão 💼 na barra de mensagem." : e?.status === 403 ? "Você não tem acesso ao canal de regras." : e?.message || "A IA não respondeu. Tente de novo.");
+        }
+        setEstado("");
+    };
+    React.useEffect(() => { if (pedidasIA.delete(message.id)) pedir(); }, [message]);
+
+    const bt = (rotulo: string, onClick: () => void) => React.createElement("button", { key: rotulo, className: "pm-vitoria pm-iabt", onClick, disabled: !!estado }, rotulo);
+    if (!texto) return React.createElement("div", { className: "pm-ia-linha" },
+        bt(estado === "pensando" ? "Pensando..." : estado === "enviando" ? "Enviando..." : estado === "ok" ? "✓ Respondido" : "✨ Responder com IA", pedir),
+        erro && React.createElement("span", { className: "pm-ia-erro" }, erro));
+    return React.createElement("div", { className: "pm-ia" },
+        React.createElement("div", null, Parser.parse(texto, true, { channelId: message.channel_id })),
+        React.createElement("div", { className: "pm-ia-linha" },
+            bt("Enviar", () => enviar(texto)), bt("Editar", () => { insertTextIntoChatInputBox(texto); guardar(""); }), bt("Outra", pedir), bt("Fechar", () => guardar("")),
+            erro && React.createElement("span", { className: "pm-ia-erro" }, erro)));
+}
+
 /* ================= CSS ================= */
 const CSS = `
 #pm-raiz { position: fixed; top: 80px; right: 20px; z-index: 9999; width: 250px; display: flex; flex-direction: column; gap: 8px; font-family: var(--font-primary, sans-serif); }
@@ -2971,6 +3146,11 @@ const CSS = `
   padding: 0 7px; font-size: 10px; line-height: 16px; font-weight: 700; cursor: pointer; }
 .pm-vitoria:hover:not(:disabled) { background: #3ba55c22; }
 .pm-vitoria:disabled { opacity: .6; cursor: default; }
+.pm-iabt { color: #a78bfa; border-color: #a78bfa; }
+.pm-iabt:hover:not(:disabled) { background: #a78bfa22; }
+.pm-ia-linha { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.pm-ia-erro { color: #f0b232; font-size: 12px; margin-top: 3px; }
+.pm-ia { max-width: 520px; margin-top: 4px; padding: 8px 10px; border: 1px solid #a78bfa66; border-radius: 8px; white-space: pre-wrap; font-size: 14px; line-height: 1.4; }
 .pm-qrbt { color: #00a8fc; border-color: #00a8fc; }
 .pm-qrbt:hover { background: #00a8fc22 !important; }
 /* ---- resumo do dia ---- */
@@ -3161,7 +3341,11 @@ export default definePlugin({
     // botão direito no jogador (nome, avatar ou perfil) -> Marcar como golpe
     contextMenus: {
         "user-context": menuGolpe,
-        "user-profile-actions": menuGolpe
+        "user-profile-actions": menuGolpe,
+        // botão direito no canal -> Regras da IA; na mensagem -> Responder com IA
+        "channel-context": menuRegras,
+        "thread-context": menuRegras,
+        "message": menuMensagem
     },
 
     chatBarButton: {
@@ -3173,8 +3357,10 @@ export default definePlugin({
         try {
             const m = props.message;
             if (props.isMessageSnapshot || !m) return null;
-            if (!ehFila(ChannelStore.getChannel(m.channel_id))) return null;
-            const botoes: any[] = [];
+            const fila = ehFila(ChannelStore.getChannel(m.channel_id)), botoes: any[] = [];
+            const pergunta = fila && !m.author?.bot && m.author?.id !== minhaConta() && ehPergunta(textoComEncaminhadas(m));
+            const ia = settings.store.botaoIA && (pergunta || pedidasIA.has(m.id) || respostasIA.has(m.id)) && React.createElement(BotaoIA, { key: "ia", message: m });
+            if (!fila) return ia || null;
             if (settings.store.botaoVitoria && !m.author?.bot && temImagem(m))
                 botoes.push(React.createElement(BotaoVitoria, { key: "v", message: m }));
             if (settings.store.botaoQr) {
@@ -3182,8 +3368,9 @@ export default definePlugin({
                 const chave = extrairChave(m.author?.bot ? textoDasEmbeds(m) : textoComEncaminhadas(m));
                 if (chave?.valor) botoes.push(React.createElement(BotaoQr, { key: "q", message: m, chave }));
             }
+            if (ia) botoes.push(ia);
             if (!botoes.length) return null;
-            return React.createElement("div", { style: { display: "flex", gap: "6px" } }, ...botoes);
+            return React.createElement("div", { style: { display: "flex", flexWrap: "wrap", gap: "6px" } }, ...botoes);
         } catch (e) {
             log("erro no botão de vitória", e);
             return null;
@@ -3212,6 +3399,7 @@ export default definePlugin({
             historico = { ...historicoVazio(), ...await DataStore.get<Partial<typeof historico>>(HIST_KEY) };
             salas = (await DataStore.get<typeof salas>(SALAS_KEY)) ?? {};
             servs = (await DataStore.get<typeof servs>(SERVS_KEY)) ?? {};
+            regrasIA = (await DataStore.get<typeof regrasIA>(REGRAS_KEY)) ?? {};
             lidos = (await DataStore.get<Record<string, number>>(LIDOS_KEY)) ?? {};
             // versões antigas guardavam só o texto (string)
             const salvas = ((await DataStore.get<any[]>(RAPIDAS_KEY)) ?? [])
