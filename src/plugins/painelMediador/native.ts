@@ -129,7 +129,7 @@ foreach ($parte in 1, 2) {
     $t.ScaledWidth = [uint32]($img.PixelWidth / $parte); $t.ScaledHeight = [uint32]($img.PixelHeight / $parte)
     $t.InterpolationMode = [Windows.Graphics.Imaging.BitmapInterpolationMode]::Fant
     $mapa = Esperar ($img.GetSoftwareBitmapAsync([Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8, [Windows.Graphics.Imaging.BitmapAlphaMode]::Premultiplied, $t, [Windows.Graphics.Imaging.ExifOrientationMode]::IgnoreExifOrientation, [Windows.Graphics.Imaging.ColorManagementMode]::DoNotColorManage)) ([Windows.Graphics.Imaging.SoftwareBitmap])
-    (Esperar ($leitor.RecognizeAsync($mapa)) ([Windows.Media.Ocr.OcrResult])).Lines | ForEach-Object { $_.Text }
+    (Esperar ($leitor.RecognizeAsync($mapa)) ([Windows.Media.Ocr.OcrResult])).Lines | ForEach-Object { $c = (@($_.Words | ForEach-Object { $_ })[0]).BoundingRect; "{0}$([char]9){1}$([char]9){2}$([char]9){3}" -f $parte, [int]$c.X, [int]$c.Y, $_.Text }
 }
 `;
 let lendo: Promise<unknown> = Promise.resolve();
@@ -142,28 +142,35 @@ async function baixarImagem(url: string): Promise<Buffer | null> {
     return b.length <= 8e6 ? b : null;
 }
 
+/** texto da imagem, linha por linha */
+export const lerImagem = async (_: IpcMainInvokeEvent, endereco: string): Promise<string> => (await ler(endereco)).map(l => l[3]).join("\n");
+
+/** cada pedaço de texto com a posição, na imagem em tamanho normal */
+export const lerLinhas = async (_: IpcMainInvokeEvent, endereco: string) => (await ler(endereco)).filter(l => l[0] === "1").map(l => ({ x: Number(l[1]), y: Number(l[2]), t: l[3] }));
+
 /** só imagem guardada no próprio Discord; uma por vez */
-export async function lerImagem(_: IpcMainInvokeEvent, endereco: string): Promise<string> {
-    if (process.platform !== "win32") return "";
+async function ler(endereco: string): Promise<string[][]> {
+    if (process.platform !== "win32") return [];
     let u: URL;
-    try { u = new URL(endereco); } catch { return ""; }
-    if (u.protocol !== "https:" || u.port || !/^(cdn\.discordapp\.com|media\.discordapp\.net|images-ext-\d\.discordapp\.net)$/.test(u.hostname)) return "";
-    const ler = async () => {
+    try { u = new URL(endereco); } catch { return []; }
+    if (u.protocol !== "https:" || u.port || !/^(cdn\.discordapp\.com|media\.discordapp\.net|images-ext-\d\.discordapp\.net)$/.test(u.hostname)) return [];
+    const agora = async (): Promise<string[][]> => {
         // o Discord converte para PNG, que todo Windows abre
         const png = new URL(u);
         if (png.hostname === "cdn.discordapp.com") png.hostname = "media.discordapp.net";
         png.searchParams.set("format", "png");
         const dados = await baixarImagem(png.href) ?? await baixarImagem(u.href);
-        if (!dados) return "";
+        if (!dados) return [];
         const script = join(DATA_DIR, "painel-ler-imagem.ps1"), arq = join(tmpdir(), `painel-${randomUUID()}.png`);
         if (!leitorPronto) { await mkdir(DATA_DIR, { recursive: true }); await writeFile(script, LEITOR); leitorPronto = true; }
         await writeFile(arq, dados);
         try {
-            return await new Promise<string>(ok => execFile(join(process.env.SystemRoot ?? "C:\\Windows", "System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
-                ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, arq], { windowsHide: true, timeout: 15_000, encoding: "utf8" }, (e, saida) => ok(e ? "" : saida)));
+            const saida = await new Promise<string>(ok => execFile(join(process.env.SystemRoot ?? "C:\\Windows", "System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
+                ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, arq], { windowsHide: true, timeout: 15_000, encoding: "utf8" }, (e, s) => ok(e ? "" : s)));
+            return saida.split(/\r?\n/).map(l => l.split("\t")).filter(l => l.length === 4);
         } finally { await unlink(arq).catch(() => { }); }
     };
-    const vez = lendo.then(ler, ler);
+    const vez = lendo.then(agora, agora);
     lendo = vez.catch(() => { });
     return vez;
 }

@@ -26,6 +26,7 @@ import { checkForUpdates, update } from "@utils/updater";
 import { insertTextIntoChatInputBox, sendMessage } from "@utils/discord";
 import definePlugin, { IconComponent, OptionType, PluginNative } from "@utils/types";
 import { abrirCarteira, type Ambiente, CARTEIRA_CSS, type CobrancaSala, configurarSala, confirmarPix, dinheiro, ErroApi, FINAIS, type FilaParaPagar, motivoDoPix, type Pagamento, pagarFilas, verPix } from "./carteiraJanela";
+import { conferirPrint, type Laudo } from "./prints";
 import { lerModo, type Modo, porEmojis, regraVale, semDados, semMencoes, TIPOS_REGRA, type TipoRegra } from "./regrasIA";
 import { diferencas, lerCobranca, lerRecebido, type Recebido } from "./recebidos";
 import { type Pedacos, Sincronia } from "./sincronia";
@@ -238,6 +239,11 @@ const settings = definePluginSettings({
         description: "Comando que o botão 'Setar vitória' responde",
         default: ".v"
     },
+    conferirPrints: {
+        type: OptionType.BOOLEAN,
+        description: "Conferir o print do histórico: vitória, derrota ou print antigo (o próprio Windows lê, não usa IA)",
+        default: true
+    },
     botaoIA: {
         type: OptionType.BOOLEAN,
         description: "Mostrar botão 'Responder com IA' nas mensagens dos jogadores (marque os canais de regras: botão direito no canal)",
@@ -415,6 +421,7 @@ interface Fila {
     val?: number;                                    // "Recebe: R$ 2,00" do bot
     pagos?: string[];                                // "pago fulano" que o bot confirmou com ✔ (bot que só manda imagem)
     cobrar?: { c: number; em: number; };             // quanto cada um tem que pagar (centavos)
+    jogo?: number;                                   // os dois pagaram: a partida começou nessa hora
     rec?: Record<string, Recebido>;                  // Pix confirmados pelo bot (por mensagem)
     trocoOculto?: boolean;
     ini?: number;                                    // o canal virou essa partida nessa hora (as mensagens de antes são de outra)
@@ -429,6 +436,8 @@ interface Fila {
     mesmaChave?: string;                             // quem mandou a mesma chave Pix de um suspeito
     bot?: boolean;                                   // o bot da fila mandou coisa de fila aqui (fila de verdade)
 }
+
+const comecou = (f: Fila) => { f.jogo ??= Date.now(); return true; };
 
 /** fim do prazo de pagar: RV de quem perdeu libera na hora */
 function fimDoPrazo(f: Fila): number {
@@ -955,7 +964,7 @@ function confirmarPago(channelId: string, dito: string) {
     if (f.pixOk || f.pagos?.some(p => p === dito || p.startsWith(dono) && (p === dono || dito === dono))) return;
     (f.pagos ??= []).push(dito);
     f.bot = true;
-    if (f.pagos.length >= 2) { f.pixOk = true; delete f.pix; delete f.reembolso; } else f.pix = "1/2";
+    if (f.pagos.length >= 2) { f.pixOk = comecou(f); delete f.pix; delete f.reembolso; } else f.pix = "1/2";
     log(`#${canal.name}: Pix confirmado pelo ✔ do bot (${f.pagos.length}/2)`);
     salvarFilas(); agendarMarcacao();
 }
@@ -980,7 +989,7 @@ function imagemDoBot(m: any): string | undefined {
 function anotarRecebido(channelId: string, msgId: string, r: Recebido) {
     const f = filas[channelId];
     if (!f) return;
-    if (r.pix === "2/2") { f.pixOk = true; delete f.pix; } else if (r.pix && !f.pixOk) f.pix = r.pix;
+    if (r.pix === "2/2") { f.pixOk = comecou(f); delete f.pix; } else if (r.pix && !f.pixOk) f.pix = r.pix;
     (f.rec ??= {})[msgId] = r;
     if (f.cobrar && r.cents !== f.cobrar.c) log(`#${f.nome}: ${r.nome ?? "jogador"} pagou ${dinheiro(r.cents)}, era ${dinheiro(f.cobrar.c)}`);
     salvarFilas(); agendarMarcacao();
@@ -1108,7 +1117,7 @@ function processarFila(m: any) {
             // bot pediu o pagamento no começo da fila e ninguém pagou ainda
             setarPix("0/2");
         }
-        if (t.includes("pagamento confirmado") && !/falta confirmar|ainda n[ãa]o confirmou/.test(t)) f.pixOk = true;
+        if (t.includes("pagamento confirmado") && !/falta confirmar|ainda n[ãa]o confirmou/.test(t)) f.pixOk = comecou(f);
 
         // "Vencedor definido!": guarda quem ganhou (RV dele não vale; se já mandou a chave, começa o prazo)
         if (/vencedor definido|vencedor\s*:|ganhador\s*:|venceu a partida|vit[óo]ria definida/.test(t)) {
@@ -1131,7 +1140,7 @@ function processarFila(m: any) {
 
         // sala criada/iniciada: pagamento já resolvido e RECRIAR atendido
         if (/a sala foi criada|sala criada|sala liberada|sala iniciada|iniciando a partida|partida iniciando/.test(t)) {
-            if (!f.pixOk) { f.pixOk = true; mudou = true; }
+            if (!f.pixOk) { f.pixOk = comecou(f); mudou = true; }
             if (f.pix) setarPix(undefined);
             // só sala criada DEPOIS do pedido; o bot edita o card antigo ("3/8 jogadores") e isso não conta
             if (f.recriar && agora > f.recriar) { delete f.recriar; mudou = true; log(`#${canal?.name}: sala criada, RECRIAR removido`); }
@@ -3324,6 +3333,36 @@ function BotaoIA({ message, solto }: { message: any; solto: boolean; }) {
             bt("Outra", () => responderIA(message)), bt("Fechar", () => mudarIA(message, null)), aviso));
 }
 
+/* ================= print conferido ================= */
+const laudos = new Map<string, Laudo | null>(); // mensagem -> resultado (null = não é print de histórico ou não deu para ter certeza)
+const SELOS: Record<Laudo["tipo"], (l: Laudo) => [string, string]> = {
+    vitoria: l => [`✓ Vitória às ${l.hora}`, "A última partida dele foi vitória e bate com a hora desta fila"],
+    derrota: l => [`✕ Derrota às ${l.hora}`, "A última partida dele foi derrota, na hora desta fila"],
+    antigo: l => [`⚠ Print antigo (${l.dia} ${l.hora})`, "A última partida do print é de antes desta fila"],
+    conferir: l => [`? ${l.ganhou ? "Vitória" : "Derrota"} às ${l.hora}: confira a hora`, "A hora está 1h ou 2h diferente. Pode ser celular em outro fuso (Manaus, Acre) ou print antigo"]
+};
+const imagemDoPrint = (m: any): string | undefined => [m, ...(m.message_snapshots ?? m.messageSnapshots ?? []).map((x: any) => x?.message)]
+    .flatMap(x => x?.attachments ?? []).find((a: any) => /^image/.test(a.content_type ?? a.contentType ?? ""))?.url;
+
+function PrintConferido({ message }: { message: any; }) {
+    const [laudo, setLaudo] = React.useState(laudos.get(message.id));
+    React.useEffect(() => {
+        const enviado = new Date(message.timestamp).getTime(), url = imagemDoPrint(message);
+        // só lê o que você está vendo, e só mensagem recente
+        if (laudos.has(message.id) || !url || Date.now() - enviado > 6 * 3_600_000 || !(Native as any)?.lerLinhas) return;
+        laudos.set(message.id, null);
+        Native.lerLinhas(url).then(l => {
+            const f = filas[message.channel_id], x = conferirPrint(l, enviado, f?.jogo && f.jogo < enviado ? f.jogo : undefined);
+            laudos.set(message.id, x);
+            if (laudos.size > 500) laudos.delete(laudos.keys().next().value!);
+            setLaudo(x);
+        }).catch((e: unknown) => log("erro ao ler print", e));
+    }, [message.id]);
+    if (!laudo) return null;
+    const [txt, dica] = SELOS[laudo.tipo](laudo);
+    return React.createElement("span", { className: `pm-print pm-print-${laudo.tipo}`, title: dica }, txt);
+}
+
 /* ================= CSS ================= */
 const CSS = `
 #pm-raiz { position: fixed; top: 80px; right: 20px; z-index: 9999; width: 250px; display: flex; flex-direction: column; gap: 8px; font-family: var(--font-primary, sans-serif); }
@@ -3401,6 +3440,8 @@ const CSS = `
   padding: 0 7px; font-size: 10px; line-height: 16px; font-weight: 700; cursor: pointer; }
 .pm-vitoria:hover:not(:disabled) { background: #3ba55c22; }
 .pm-vitoria:disabled { opacity: .6; cursor: default; }
+.pm-print { align-self: center; margin-top: 3px; border: 1px solid; border-radius: 99px; padding: 0 8px; font-size: 11px; line-height: 17px; font-weight: 700; cursor: default; }
+.pm-print-vitoria { color: #3ddc84; } .pm-print-derrota { color: #ff6b6b; } .pm-print-antigo, .pm-print-conferir { color: #ffd23f; }
 .pm-iabt { color: #a78bfa; border-color: #a78bfa; }
 .pm-iabt:hover:not(:disabled) { background: #a78bfa22; }
 .pm-ia-linha { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
@@ -3621,6 +3662,8 @@ export default definePlugin({
             if (!fila) return ia || null;
             if (settings.store.botaoVitoria && !m.author?.bot && temImagem(m))
                 botoes.push(React.createElement(BotaoVitoria, { key: "v", message: m }));
+            if (settings.store.conferirPrints && !m.author?.bot && m.author?.id !== minhaConta() && imagemDoPrint(m))
+                botoes.push(React.createElement(PrintConferido, { key: "p", message: m }));
             if (settings.store.botaoQr) {
                 // jogador: chave no texto; bot: chave dentro da embed ("Chave Pix")
                 const chave = extrairChave(m.author?.bot ? textoDasEmbeds(m) : textoComEncaminhadas(m));
