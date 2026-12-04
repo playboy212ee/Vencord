@@ -347,7 +347,7 @@ interface Fila {
     vencedor?: { ids: string[]; nome?: string; em: number; };   // "Vencedor definido!" do bot
     rvPor?: string;                                  // quem pediu o RV que vale
     marcado?: boolean;                               // te marcaram nessa aposta
-    v?: { em: number; org: string; orgId: string; }; // você deu .v: vira 1 partida quando a fila fechar
+    v?: { em: number; org: string; orgId: string; }; // você deu o comando de vitória: 1 partida
     pago?: { em: number; valor?: number; pix?: string; saindo?: boolean; timer?: boolean; conta?: string; };          // você marcou como pago
     ultima?: number;                                 // última mensagem no canal
     bug?: number;                                    // "bugou", "sala bugada"...
@@ -811,7 +811,7 @@ function processarFila(m: any) {
     const agora = m.timestamp ? Date.parse(m.timestamp) || Date.now() : Date.now();
     // canal reaproveitado para outra partida (número mudou)? começa do zero
     if (canal && filas[m.channel_id]?.nome && numeroDaFila(filas[m.channel_id].nome!) !== numeroDaFila(canal.name)) {
-        fecharPartida(m.channel_id);
+        contarPartida(m.channel_id);
         delete filas[m.channel_id];
     }
     const f: Fila = filas[m.channel_id] ??= { hist: {} };
@@ -850,7 +850,6 @@ function processarFila(m: any) {
             f.pix = novo;
             mudou = true;
         };
-        if (f.v && agora > f.v.em && /(fila|partida|aposta) (foi )?(fechada|encerrada|finalizada)/.test(t)) fecharPartida(m.channel_id);
         // sempre 2 jogadores pagam
         if (t.includes("pagamento confirmado")) {
             // "Falta confirmar" = só um pagou; senão os dois pagaram
@@ -907,8 +906,11 @@ function processarFila(m: any) {
         delete f.round;
         f.resp = agora; // respondeu: zera o "!"
         const cmdV = (settings.store.textoVitoria || ".v").trim().toLowerCase(), dito = (m.content ?? "").trim().toLowerCase();
-        if (dito === cmdV || dito.startsWith(cmdV + " "))
-            f.v ??= { em: agora, ...orgDe(canal.guild_id) };
+        // comando de vitória = 1 partida acabada, na hora. Repetir (revanche, correção) na mesma fila não conta de novo
+        if (!f.v && (dito === cmdV || dito.startsWith(cmdV + " "))) {
+            f.v = { em: agora, ...orgDe(canal.guild_id) };
+            contarPartida(m.channel_id);
+        }
         salvarFilas(); agendarMarcacao();
         return;
     }
@@ -1036,13 +1038,13 @@ function salvarHistorico() {
     DataStore.set(HIST_KEY, historico).catch(e => log("erro ao salvar histórico", e));
 }
 
-/** deu .v e a fila fechou: conta 1 partida (só uma vez) */
-function fecharPartida(channelId: string) {
+/** deu o comando de vitória: conta 1 partida (só uma vez por fila) */
+function contarPartida(channelId: string) {
     const f = filas[channelId];
     if (!f?.v || historico.partidas.some(p => p.channelId === channelId && p.v === f.v!.em)) return;
     const { em, org, orgId } = f.v;
     historico.partidas.push({ channelId, canal: f.nome ?? "", valor: valorNumDoCanal(f.nome ?? ""), v: em, em: Date.now(), org, orgId });
-    log(`#${f.nome}: partida fechada`);
+    log(`#${f.nome}: partida contada`);
     salvarHistorico();
 }
 
@@ -1328,7 +1330,7 @@ function fecharCanal(channelId: string | undefined, motivo: string) {
     tirarTicket(channelId);
     const tk = historico.tickets.find(t => t.channelId === channelId);
     if (tk && !tk.fim) { tk.fim = Date.now(); salvarHistorico(); }
-    if (filas[channelId]) { fecharPartida(channelId); delete filas[channelId]; salvarFilas(); agendarMarcacao(); }
+    if (filas[channelId]) { contarPartida(channelId); delete filas[channelId]; salvarFilas(); agendarMarcacao(); }
     if (!analises.some(a => a.channelId === channelId)) return;
     log(`removido (${motivo}): ${channelId}`);
     concluir(channelId);
@@ -1361,7 +1363,7 @@ function canalRenomeado(channelId: string, nomeNovo: string) {
     if (f && !f.nome) { f.nome = nomeNovo; salvarFilas(); } // filas salvas antes desta versão
     else if (f?.nome && numeroDaFila(f.nome) !== num) {
         log(`#${f.nome} virou #${nomeNovo}: partida nova, etiquetas zeradas`);
-        fecharPartida(channelId);
+        contarPartida(channelId);
         delete filas[channelId];
         salvarFilas(); agendarMarcacao();
     }
@@ -1821,7 +1823,7 @@ function abrirResumo() {
     const blocoSalas = bloco("você ganhou", `R$ ${reais(d.salas)}`, "pm-res-verde");
 
     const lst = el("div", "pm-res-lista");
-    if (!d.partidas) lst.append(el("div", "pm-vazio", "Nenhuma partida fechada hoje. Conta quando você dá .v e a fila fecha."));
+    if (!d.partidas) lst.append(el("div", "pm-vazio", "Nenhuma partida hoje. Conta quando você dá o comando de vitória (.v)."));
     for (const o of d.orgs) {
         const cab = el("div", "pm-res-org");
         const sala = el("input", "pm-res-sala") as HTMLInputElement;
@@ -1857,7 +1859,7 @@ function abrirResumo() {
         copiar.textContent = "✓ Copiado!"; copiar.classList.add("pm-ok");
         setTimeout(() => { copiar.textContent = "📋 Copiar resumo"; copiar.classList.remove("pm-ok"); }, 1500);
     });
-    card.append(topo, grade, lst, copiar, el("div", "pm-qr-aviso", "Ctrl+Alt+R abre e fecha · conta cada fila fechada com .v"));
+    card.append(topo, grade, lst, copiar, el("div", "pm-qr-aviso", "Ctrl+Alt+R abre e fecha · conta 1 partida por fila com .v"));
     fundo.append(card);
     document.body.append(fundo);
     popupResumo = fundo;
