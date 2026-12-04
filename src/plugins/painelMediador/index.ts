@@ -2967,8 +2967,13 @@ const regrasLidas: Record<string, Regras> = {};
 /** lê o canal de regras só quando você pede uma resposta, e guarda por 30 min */
 async function lerRegras(id: string): Promise<Regras> {
     if (regrasLidas[id] && Date.now() - regrasLidas[id].em < 30 * 60_000) return regrasLidas[id];
-    const { body } = await RestAPI.get({ url: `/channels/${id}/messages`, query: { limit: 100 } });
-    const msgs: any[] = [...body].reverse(), imgs: string[] = [];
+    const msgs: any[] = [], imgs: string[] = [];
+    // o canal inteiro (até 500 mensagens), da mais antiga para a mais nova
+    for (let i = 0; i < 5; i++) {
+        const { body } = await RestAPI.get({ url: `/channels/${id}/messages`, query: { limit: 100, ...(msgs.length ? { before: msgs[0].id } : {}) } });
+        msgs.unshift(...[...body].reverse());
+        if (body.length < 100) break;
+    }
     const fotos = (lst: any[] | undefined) => {
         for (const c of lst ?? []) {
             for (const i of [c?.media, ...(c?.items ?? []).map((x: any) => x?.media)]) if (i?.url) imgs.push(i.url);
@@ -2982,7 +2987,7 @@ async function lerRegras(id: string): Promise<Regras> {
         fotos(m.components);
     }
     const texto = semMencoes(msgs.map(m => [textoDoBot(m), ...(m.message_snapshots ?? []).map((x: any) => textoDoBot(x.message ?? {}))].join("\n").trim()).filter(Boolean).join("\n\n"));
-    return regrasLidas[id] = { texto: texto.slice(0, 25_000), imgs: imgs.slice(0, 8), em: Date.now() };
+    return regrasLidas[id] = { texto: texto.slice(0, 40_000), imgs: imgs.slice(0, 12), em: Date.now() };
 }
 
 /** 1x1 ou 2x2, gelo infinito ou normal: nome da fila, cartão do bot ou nome do canal onde ela está */
