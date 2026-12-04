@@ -25,8 +25,9 @@ import { definePluginSettings } from "@api/Settings";
 import { checkForUpdates, update } from "@utils/updater";
 import { insertTextIntoChatInputBox, sendMessage } from "@utils/discord";
 import definePlugin, { IconComponent, OptionType, PluginNative } from "@utils/types";
-import { abrirCarteira, type Ambiente, CARTEIRA_CSS, confirmarPix, dinheiro, ErroApi, FINAIS, type FilaParaPagar, type Pagamento, pagarFilas, verPix } from "./carteiraJanela";
+import { abrirCarteira, type Ambiente, CARTEIRA_CSS, confirmarPix, dinheiro, ErroApi, gerarComprovante, FINAIS, type FilaParaPagar, type Pagamento, pagarFilas, verPix } from "./carteiraJanela";
 import { lerModo, type Modo, porEmojis, regraVale, semDados, semMencoes, TIPOS_REGRA, type TipoRegra } from "./regrasIA";
+import { diferencas, lerCobranca, lerRecebido, type Recebido } from "./recebidos";
 import { type Pedacos, Sincronia } from "./sincronia";
 import { abrirJanelaQr, type Chave, fecharQr, lerValor, QR_CSS, reais } from "./qrJanela";
 import { ChannelStore, DraftType, EmojiStore, GuildChannelStore, GuildMemberStore, GuildStore, Menu, MessageActions, MessageStore, NavigationRouter, Parser, React, ReadStateStore, RestAPI, SelectedChannelStore, SelectedGuildStore, showToast, UploadHandler, UserStore } from "@webpack/common";
@@ -57,19 +58,27 @@ const RAPIDAS_ANTIGAS = [
     ".ss mob"
 ];
 
-// jogadores marcados como golpe (só na sua conta)
-let golpistas: Record<string, { nome: string; quando: number; }> = {};
+// jogadores marcados como hack ou golpista (só na sua conta). chaves = Pix que ele já usou: se voltar com outra conta, avisa
+interface Suspeito { nome: string; quando: number; tipo?: "hack"; chaves?: string[]; }
+let golpistas: Record<string, Suspeito> = {};
 
-function alternarGolpe(user: any) {
+/** "email: a@b.com" -> "a@b.com" */
+const soChave = (t?: string) => t?.split(": ").slice(1).join(": ").toLowerCase() || undefined;
+const salvarGolpistas = () => DataStore.set(GOLPE_KEY, golpistas).catch(e => log("erro ao salvar suspeitos", e));
+const nomesSuspeitos = (f: Fila) => (f.golpe ?? []).map(id => golpistas[id] ? `${golpistas[id].nome} (${golpistas[id].tipo === "hack" ? "hack" : "golpista"})` : id).join(", ");
+
+function marcarSuspeito(user: any, tipo: "hack" | "golpe") {
     if (!user?.id) return;
-    if (golpistas[user.id]) {
+    const antes = golpistas[user.id];
+    if (antes && (antes.tipo ?? "golpe") === tipo) {
         delete golpistas[user.id];
-        log(`desmarcado golpe: ${user.username}`);
+        log(`desmarcado ${tipo}: ${user.username}`);
     } else {
-        golpistas[user.id] = { nome: user.globalName ?? user.username ?? user.id, quando: Date.now() };
-        log(`marcado golpe: ${user.username}`);
+        const chaves = new Set([...antes?.chaves ?? [], ...Object.values(filas).map(f => soChave(f.hist[user.id]?.chaveTxt)).filter((x): x is string => !!x)]);
+        golpistas[user.id] = { nome: user.globalName ?? user.username ?? user.id, quando: Date.now(), ...(tipo === "hack" ? { tipo } : {}), ...(chaves.size ? { chaves: [...chaves] } : {}) };
+        log(`marcado ${tipo}: ${user.username}`);
     }
-    DataStore.set(GOLPE_KEY, golpistas).catch(e => log("erro ao salvar golpistas", e));
+    salvarGolpistas();
     // atualiza filas abertas onde esse jogador já foi visto
     for (const f of Object.values(filas)) {
         if (!f.vistos?.includes(user.id)) continue;
@@ -79,14 +88,32 @@ function alternarGolpe(user: any) {
     salvarFilas(); agendarMarcacao();
 }
 
+/** chave Pix nova na fila: guarda a do suspeito, ou avisa se é a mesma de um suspeito em outra conta */
+function conferirChave(f: Fila, autor: any, chaveTxt: string) {
+    const chave = soChave(chaveTxt);
+    if (!chave) return;
+    const dele = golpistas[autor.id];
+    if (dele) {
+        if (!dele.chaves?.includes(chave)) { golpistas[autor.id] = { ...dele, chaves: [...dele.chaves ?? [], chave] }; salvarGolpistas(); }
+        return;
+    }
+    const igual = Object.keys(golpistas).find(id => golpistas[id].chaves?.includes(chave));
+    if (!igual || f.golpe?.includes(igual)) return;
+    (f.golpe ??= []).push(igual);
+    f.golpeEm = Date.now();
+    if (!f.vistos?.includes(igual)) (f.vistos ??= []).push(igual);
+    f.mesmaChave = autor.globalName ?? autor.global_name ?? autor.username;
+    log(`chave Pix de ${golpistas[igual].nome} usada por ${f.mesmaChave}`);
+}
+
 const menuGolpe: NavContextMenuPatchCallback = (children, { user }: any) => {
     if (!user || user.bot || user.id === UserStore.getCurrentUser()?.id) return;
-    const marcado = !!golpistas[user.id];
-    children.push(React.createElement(Menu.MenuItem, {
-        id: "pm-golpe",
-        label: marcado ? "✓ Desmarcar golpe" : "⚠ Marcar como golpe",
-        color: marcado ? undefined : "danger",
-        action: () => alternarGolpe(user)
+    const marcado = golpistas[user.id] && (golpistas[user.id].tipo ?? "golpe");
+    for (const [tipo, nome] of [["golpe", "golpista"], ["hack", "hack"]] as const) children.push(React.createElement(Menu.MenuItem, {
+        id: `pm-${tipo}`, key: tipo,
+        label: marcado === tipo ? `✓ Desmarcar ${nome}` : `⚠ Marcar como ${nome}`,
+        color: marcado === tipo ? undefined : "danger",
+        action: () => marcarSuspeito(user, tipo)
     }));
 };
 
@@ -272,7 +299,7 @@ const settings = definePluginSettings({
     avisoInativa: { type: OptionType.BOOLEAN, description: "Aviso: fila inativa", default: true },
     tempoInativa: { type: OptionType.NUMBER, description: "Fila inativa: um jogador pagou e o outro sumiu há (minutos sem mensagem)", default: 10 },
     tempoJogando: { type: OptionType.NUMBER, description: "Fila inativa: partida começou e ninguém fala há (minutos sem mensagem)", default: 30 },
-    avisoGolpe: { type: OptionType.BOOLEAN, description: "Aviso: pessoa marcada como golpe na fila", default: true },
+    avisoGolpe: { type: OptionType.BOOLEAN, description: "Aviso: pessoa marcada como hack ou golpista na fila", default: true },
     alertaPagueAqui: {
         type: OptionType.BOOLEAN,
         description: "Alerta no meio da tela (com sirene) quando abrir canal de Pague aqui / renovação",
@@ -284,6 +311,12 @@ const settings = definePluginSettings({
         default: "pague-aqui,pague aqui,pagueaqui,renovação,renovacao,renovar,mensalidade"
     },
     somAlerta: { type: OptionType.BOOLEAN, description: "Tocar a sirene no alerta de Pague aqui", default: true },
+
+    somTela: { type: OptionType.BOOLEAN, description: "Tocar um aviso curto quando pediram tela ou análise e ninguém atendeu (usa o tempo da análise parada)", default: true },
+    tagJogo: { type: OptionType.BOOLEAN, description: "Etiqueta EM JOGO quando os dois pagaram e a partida está rolando", default: true },
+    tagTroco: { type: OptionType.BOOLEAN, description: "Etiqueta +1,00 ou −1,00 quando pagaram a mais ou a menos", default: true },
+    lerImagemPix: { type: OptionType.BOOLEAN, description: "Ler o valor do Pix quando o bot manda em imagem (o próprio Windows lê, não usa IA)", default: true },
+    comprovantePronto: { type: OptionType.BOOLEAN, description: "Quando o Pix cair, deixar o comprovante pronto para enviar na fila que está aberta", default: false },
 
     /* ---- resumo do dia ---- */
     taxaFila: {
@@ -302,7 +335,7 @@ const settings = definePluginSettings({
     tagRv: { type: OptionType.BOOLEAN, description: "Etiqueta RV", default: true },
     tagRecriar: { type: OptionType.BOOLEAN, description: "Etiqueta RECRIAR", default: true },
     tagRound: { type: OptionType.BOOLEAN, description: "Etiqueta ROUND", default: true },
-    tagGolpe: { type: OptionType.BOOLEAN, description: "Etiqueta ⚠ GOLPE?", default: true },
+    tagGolpe: { type: OptionType.BOOLEAN, description: "Etiqueta ⚠ GOLPE? ou ⚠ HACK?", default: true },
     corPagar: { type: OptionType.STRING, description: "Cor da etiqueta PAGAR (ex: #23a55a)", default: "#23a55a", onChange: () => aplicarCores() },
     corTimer: { type: OptionType.STRING, description: "Cor da etiqueta PAGAR EM", default: "#f0b232", onChange: () => aplicarCores() },
     corAnalise: { type: OptionType.STRING, description: "Cor da etiqueta ANÁLISE", default: "#f0b232", onChange: () => aplicarCores() },
@@ -344,6 +377,7 @@ interface Analise {
     pedidoPor?: string;
     status?: Status;
     entrouEm?: number;
+    tela?: boolean;      // pediram tela, mas o meet ainda não foi criado
 }
 
 interface Ticket {
@@ -374,7 +408,6 @@ interface Fila {
     timer?: { inicio: number; autor: string; parado?: number; motivo?: string; liberado?: number; };
     vencedor?: { ids: string[]; nome?: string; em: number; };   // "Vencedor definido!" do bot
     rvPor?: string;                                  // quem pediu o RV que vale
-    tela?: boolean;                                  // um jogador pediu tela, meet ou call
     marcado?: boolean;                               // te marcaram nessa aposta
     jog?: string[];                                  // os 2 jogadores
     modo?: string;                                   // "1x1", "2x2"... (para a IA saber quais regras valem)
@@ -382,6 +415,9 @@ interface Fila {
     linha?: string;                                  // "3v3 Mobile ( Full Ump e Xm8 )"
     val?: number;                                    // "Recebe: R$ 2,00" do bot
     pagos?: string[];                                // "pago fulano" que o bot confirmou com ✔ (bot que só manda imagem)
+    cobrar?: { c: number; em: number; };             // quanto cada um tem que pagar (centavos)
+    rec?: Record<string, Recebido>;                  // Pix confirmados pelo bot (por mensagem)
+    trocoOculto?: boolean;
     ini?: number;                                    // o canal virou essa partida nessa hora (as mensagens de antes são de outra)
     v?: { em: number; org: string; orgId: string; }; // você deu o comando de vitória: 1 partida
     pago?: { em: number; valor?: number; pix?: string; saindo?: boolean; timer?: boolean; conta?: string; };          // você marcou como pago
@@ -389,6 +425,7 @@ interface Fila {
     bug?: number;                                    // "bugou", "sala bugada"...
     cancelar?: number;                               // pedido de cancelar
     golpeEm?: number;
+    mesmaChave?: string;                             // quem mandou a mesma chave Pix de um suspeito
     bot?: boolean;                                   // o bot da fila mandou coisa de fila aqui (fila de verdade)
 }
 
@@ -704,7 +741,8 @@ function ehPartida(canal: any): boolean {
     return ehFila(canal) || /\d/.test(nome);
 }
 
-const ordenadas = () => [...analises].sort((a, b) => a.pedidaEm - b.pedidaEm);
+/** quem só pediu tela (sem meet) fica no fim */
+const ordenadas = () => [...analises].sort((a, b) => +!!a.tela - +!!b.tela || a.pedidaEm - b.pedidaEm);
 const hora = (t: number) => new Date(t).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
 const mmss = (ms: number) => {
     const s = Math.max(0, Math.floor(ms / 1000));
@@ -815,13 +853,15 @@ function processarAnalise(message: any) {
         return;
     }
     // "Call criada" e "Call já criada" sempre contam, além do que estiver na configuração
-    const ehCall = /call\s+(j[aá]\s+)?criada/.test(texto);
+    // link do meet mandado pelo bot ou por você também conta
+    const ehCall = /call\s+(j[aá]\s+)?criada/.test(texto)
+        || (message.author?.bot || message.author?.id === minhaConta()) && linksDaMensagem(message).some(l => /meet\.google\.com\/[a-z]{3}-[a-z]{4}-/i.test(l));
     if (!ehCall && !lista(settings.store.palavras).some(p => texto.includes(p))) return;
     if (!ehPartida(ChannelStore.getChannel(channelId))) return;
     pedirAnalise(message, pedidoPor(message));
 }
 
-function pedirAnalise(message: any, por?: string) {
+function pedirAnalise(message: any, por?: string, tela = false) {
     const channelId = message.channel_id;
     // pediram análise -> o prazo de pagar daquele canal para
     const f = filas[channelId];
@@ -835,6 +875,14 @@ function pedirAnalise(message: any, por?: string) {
     const link = links.find(l => /meet\.google|discord(app)?\.com\/channels|zoom\.us/i.test(l)) ?? links[0];
 
     const existente = analises.find(a => a.channelId === channelId);
+    if (existente?.tela && !tela) {
+        // o meet foi criado: TELA vira ANÁLISE e entra na ordem
+        delete existente.tela;
+        existente.link ??= link;
+        existente.pedidaEm = Date.now();
+        salvar(); atualizar();
+        return;
+    }
     if (existente) {
         if (!existente.link && link) { existente.link = link; salvar(); atualizar(); }
         return;
@@ -847,7 +895,8 @@ function pedirAnalise(message: any, por?: string) {
         canal: canal?.name ?? channelId,
         pedidaEm: message.timestamp ? Date.parse(message.timestamp) || Date.now() : Date.now(),
         link,
-        pedidoPor: por
+        pedidoPor: por,
+        ...(tela ? { tela } : {})
     });
 }
 
@@ -909,6 +958,49 @@ function confirmarPago(channelId: string, dito: string) {
     log(`#${canal.name}: Pix confirmado pelo ✔ do bot (${f.pagos.length}/2)`);
     salvarFilas(); agendarMarcacao();
 }
+/** o bot renomeia o tópico logo depois de cobrar: o que ele já tinha dito continua valendo */
+function filaNova(antes: Fila | undefined, dados: Partial<Fila>): Fila {
+    const { cobrar, modo, gelo, linha, val, jog } = antes ?? {};
+    return { hist: {}, ...(cobrar && !antes?.v && !antes?.pago && Date.now() - cobrar.em < 10 * 60_000 ? { cobrar, modo, gelo, linha, val, jog } : {}), ...dados };
+}
+
+function imagemDoBot(m: any): string | undefined {
+    const achar = (l: any[] | undefined): string | undefined => {
+        for (const c of l ?? []) {
+            const x = [c?.media, ...(c?.items ?? []).map((i: any) => i?.media)].find(i => i?.url);
+            const u = x?.url ?? achar(c?.components);
+            if (u) return u;
+        }
+    };
+    const e = m.embeds?.[0]?.image;
+    return m.attachments?.find((a: any) => /^image/.test(a.content_type ?? a.contentType ?? ""))?.url ?? e?.proxy_url ?? e?.proxyURL ?? e?.url ?? achar(m.components);
+}
+
+function anotarRecebido(channelId: string, msgId: string, r: Recebido) {
+    const f = filas[channelId];
+    if (!f) return;
+    if (r.pix === "2/2") { f.pixOk = true; delete f.pix; } else if (r.pix && !f.pixOk) f.pix = r.pix;
+    (f.rec ??= {})[msgId] = r;
+    if (f.cobrar && r.cents !== f.cobrar.c) log(`#${f.nome}: ${r.nome ?? "jogador"} pagou ${dinheiro(r.cents)}, era ${dinheiro(f.cobrar.c)}`);
+    salvarFilas(); agendarMarcacao();
+}
+const imagensLidas = new Set<string>();
+/** quanto cobraram e quanto cada um pagou: no texto do bot ou na imagem (Quebrada AutoMed) */
+function conferirRecebido(m: any, f: Fila) {
+    const t = textoDoBot(m), c = lerCobranca(t);
+    if (c) f.cobrar = { c, em: Date.now() };
+    const r = lerRecebido(t);
+    if (r) { anotarRecebido(m.channel_id, m.id, r); return; }
+    if (t.trim() || !f.cobrar || f.v || f.vencedor || !settings.store.lerImagemPix || !(Native as any)?.lerImagem || imagensLidas.has(m.id)) return;
+    const url = imagemDoBot(m);
+    if (!url) return;
+    imagensLidas.add(m.id);
+    Native.lerImagem(url).then((lido: string) => {
+        const x = lerRecebido(lido, true);
+        if (x) anotarRecebido(m.channel_id, m.id, x);
+    }).catch((e: unknown) => log("erro ao ler imagem do Pix", e));
+}
+
 /** fila que acabou de abrir ("fila・(Full Ump Xm8)-649"): ninguém pagou ainda */
 function abriuFila(canal: any, cobrou = false) {
     if (!canal?.guild_id || ignorado(canal.guild_id) || !/^[^\p{L}\p{N}]*fila(?![\p{L}\p{N}]).*\d+\D*$/iu.test(canal.name ?? "") || !ehFila(canal)) return;
@@ -956,7 +1048,7 @@ function processarFila(m: any) {
     if (canal && filas[m.channel_id]?.nome && numeroDaFila(filas[m.channel_id].nome!) !== numeroDaFila(nomeDaPartida(filas[m.channel_id].nome, canal.name))) {
         contarPartida(m.channel_id);
         agendarConversa(m.channel_id, 0);
-        filas[m.channel_id] = { hist: {}, ini: agora };
+        filas[m.channel_id] = filaNova(filas[m.channel_id], { ini: agora });
     }
     const f: Fila = filas[m.channel_id] ??= { hist: {} };
     if (canal?.name) f.nome = nomeDaPartida(f.nome, canal.name);
@@ -964,6 +1056,7 @@ function processarFila(m: any) {
     if (agora > (f.ultima ?? 0)) f.ultima = agora;
 
     if (autor.bot && lerCartao(m, f, canal)) mudou = true;
+    if (autor.bot) conferirRecebido(m, f);
     // o tópico pode ser antigo: o que vale é o bot ter trocado o nome (tipo 4) ou cobrado agora
     abriuFila(canal, m.type === 4 || !!autor.bot && COBRANCA_RE.test(textoDoBot(m)));
     anotarPago(m);
@@ -1101,10 +1194,8 @@ function processarFila(m: any) {
     }
 
     // "tela fulano", "meet", "call": o jogador pediu análise (opção que vem desligada)
-    const pediuTela = !!texto && temPalavra(texto, settings.store.palavrasAnalise);
-    if (pediuTela && !f.tela) { f.tela = true; mudou = true; }
-    if (settings.store.analisePorPalavra && pediuTela && !f.v && !f.pago
-        && !analises.some(a => a.channelId === m.channel_id)) pedirAnalise(m, nomeDe(autor.id, canal?.guild_id) ?? autor.username);
+    if (settings.store.analisePorPalavra && texto && temPalavra(texto, settings.store.palavrasAnalise) && !f.v && !f.pago
+        && !analises.some(a => a.channelId === m.channel_id)) pedirAnalise(m, nomeDe(autor.id, canal?.guild_id) ?? autor.username, true);
 
     // histórico (print) + chave pix do mesmo jogador -> começa o prazo de pagar
     const h = f.hist[autor.id] ??= {};
@@ -1117,6 +1208,7 @@ function processarFila(m: any) {
     if (chave) {
         h.chave = agora;
         h.chaveTxt = `${chave.tipo}: ${chave.valor ?? "?"}`;
+        if (chave.valor) conferirChave(f, autor, h.chaveTxt);
         mudou = true;
         log(`#${canal?.name}: chave pix (${h.chaveTxt}) de ${autor.username} -> "${texto.slice(0, 40)}"`);
     }
@@ -1161,6 +1253,7 @@ function limparFlag(channelId: string, k: string) {
     if (k === "recriar") delete f.recriar;
     if (k === "round") delete f.round;
     if (k === "pix") delete f.pix;
+    if (k === "troco") f.trocoOculto = true;
     if (k === "alerta") f.resp = Date.now();
     if (k === "golpe") f.golpeOculto = true;
     if (k === "timer" && f.timer) f.timer.parado = Date.now();
@@ -1299,12 +1392,21 @@ const ambiente: Ambiente = {
     aoEnviar: (f, valor) => { if (marcarPago(f.canal, valor / 100, ENVIANDO, true)) { filas[f.canal].pago!.conta = minhaConta(); salvarFilas(); } },
     aoFalhar: f => { if (filas[f.canal]?.pago?.pix === ENVIANDO) desfazerPago(f.canal); },
     aoAceitar: p => registrarPix(p),
+    valorFila: f => Math.round((valorDaFila(f.canal, f.nome) ?? 0) * 100),
     log
 };
+
+/** o Pix caiu e a fila está aberta: o comprovante fica pronto na caixa de mensagem */
+async function prepararComprovante(canalId: string | null, pegar: () => Promise<Pagamento>) {
+    if (!settings.store.comprovantePronto || !canalId || SelectedChannelStore.getChannelId() !== canalId) return;
+    const arq = await gerarComprovante(await pegar()), canal: any = ChannelStore.getChannel(canalId);
+    if (canal && SelectedChannelStore.getChannelId() === canalId) UploadHandler.promptToUpload([arq], canal, DraftType.ChannelMessage);
+}
 
 function registrarPix(p: Pagamento) {
     const reembolso = p.tipo === "REEMBOLSO";
     const terminou = p.status === "PAGO";
+    if (terminou) prepararComprovante(p.fila_canal, async () => p).catch(e => log("erro no comprovante", e));
     if (!terminou && !pixCarteira[p.id]) {
         pixCarteira[p.id] = {
             conta: minhaConta(), canal: p.fila_canal ?? "", nome: p.fila_nome ?? "", jogador: p.jogador_nome,
@@ -1343,6 +1445,7 @@ function terminarPix(id: string, status: string) {
     if (!x || x.fim) return;
     const f = filas[x.canal];
     if (status === "PAGO") {
+        prepararComprovante(x.canal, () => ambiente.api("GET", `/api/pagamentos/${id}`)).catch(e => log("erro no comprovante", e));
         if (f?.pago?.pix === id) { f.pago.saindo = false; salvarFilas(); }
         Object.assign(x, { fim: status, fimEm: Date.now() });
     } else {
@@ -1393,8 +1496,14 @@ function abrirMinhaCarteira() {
 interface Etiqueta { k: string; txt: string; cls: string; dica?: string; }
 
 const CURTAS: [string, string][] = [
-    ["DÚVIDA", "DUV"], ["RECRIAR", "REC"], ["ROUND", "RND"], ["REEMBOLSO", "REE"], ["ANÁLISE", "AN"], ["VENCEDOR", "VENC"], ["PAGAR EM ", ""], ["PAGANDO", "PAG…"], ["PAGO ✓", "✓"], ["PIX ", ""], ["⚠ GOLPE?", "⚠"]
+    ["DÚVIDA", "DUV"], ["RECRIAR", "REC"], ["ROUND", "RND"], ["REEMBOLSO", "REE"], ["ANÁLISE", "AN"], ["VENCEDOR", "VENC"], ["PAGAR EM ", ""], ["PAGANDO", "PAG…"], ["PAGO ✓", "✓"], ["PIX ", ""], ["EM JOGO", "JOGO"], ["⚠ GOLPE?", "GOLPE"], ["⚠ HACK?", "HACK"]
 ];
+/** os dois pagaram (ou o bot já trocou o nome para "💰 2-00-399") e ninguém ganhou ainda */
+function emJogo(id: string): boolean {
+    const f = filas[id];
+    if (f && (f.v || f.pago || f.vencedor || f.timer || Object.values(f.hist).some(h => h.chave))) return false;
+    return !!f?.pixOk || /^\s*💰\s*\d/u.test((ChannelStore.getChannel(id) as any)?.name ?? "");
+}
 function etiquetasDoCanal(id: string): Etiqueta[] {
     const out: Etiqueta[] = [];
     const a = analises.find(x => x.channelId === id);
@@ -1405,14 +1514,12 @@ function etiquetasDoCanal(id: string): Etiqueta[] {
         // a última call em que você entrou e ainda não decidiu
         if (a.entrouEm && st === "pendente" && !analises.some(x => (x.status ?? "pendente") === "pendente" && (x.entrouEm ?? 0) > a.entrouEm!))
             out.push({ k: "st-aqui", txt: "AQUI", cls: "pm-tag-aqui", dica: "Você está nesta análise" });
-        // pediram tela (ou o bot pôs TELA no nome do canal): símbolo e cor diferentes da análise comum
-        const tela = st === "pendente" && (filas[id]?.tela || /(?<![\p{L}\p{N}])tela(?![\p{L}\p{N}])/iu.test((ChannelStore.getChannel(id) as any)?.name ?? a.canal));
-        out.push({ k: "st-" + st, txt: tela ? `⚠\uFE0E TELA ${pos}` : pos ? `${STATUS_TEXTO[st]} ${pos}` : STATUS_TEXTO[st], cls: tela ? "pm-tag-tela" : "pm-tag-" + st });
+        const tela = a.tela && st === "pendente";
+        out.push({ k: "st-" + st, txt: tela ? "⚠\uFE0E TELA" : pos ? `${STATUS_TEXTO[st]} ${pos}` : STATUS_TEXTO[st], cls: tela ? "pm-tag-tela" : "pm-tag-" + st, dica: tela ? "Pediram tela. Vira ANÁLISE quando o meet for criado" : undefined });
     }
     const f = filas[id];
     if (f?.golpe?.length && !f.golpeOculto && settings.store.tagGolpe) {
-        const nomes = f.golpe.map(g => golpistas[g]?.nome ?? g).join(", ");
-        out.unshift({ k: "golpe", txt: "⚠ GOLPE?", cls: "pm-tag-golpe", dica: `Possível golpe: ${nomes}` });
+        out.unshift({ k: "golpe", txt: f.golpe.some(g => golpistas[g]?.tipo === "hack") ? "⚠ HACK?" : "⚠ GOLPE?", cls: "pm-tag-golpe", dica: `Suspeito: ${nomesSuspeitos(f)}${f.mesmaChave ? ` · ${f.mesmaChave} usou a mesma chave Pix` : ""}` });
     }
     if (f) {
         // "!" = alguma pendência (dúvida, reembolso, rv, pagar) há mais de X min sem você responder
@@ -1437,12 +1544,18 @@ function etiquetasDoCanal(id: string): Etiqueta[] {
                 : { k: "timer", txt: "PAGAR", cls: "pm-tag-pagar", dica });
         }
         if (f.pix && s.tagPix) out.push({ k: "pix", txt: `PIX ${f.pix}`, cls: "pm-tag-pix" });
+        const difs = f.rec && f.cobrar && s.tagTroco && !f.trocoOculto ? diferencas(Object.values(f.rec), f.cobrar.c) : [];
+        if (difs.length) out.push({
+            k: "troco", cls: "pm-tag-troco", txt: difs.map(x => `${x.dif > 0 ? "+" : "−"}${reais(Math.abs(x.dif) / 100)}`).join(" "),
+            dica: difs.map(x => `${x.nome} pagou ${dinheiro(x.pagou)}, era ${dinheiro(f.cobrar!.c)}`).join(" · ")
+        });
         if (f.reembolso && s.tagReembolso) out.push({ k: "reembolso", txt: "REEMBOLSO", cls: "pm-tag-reembolso" });
         if (f.duvida && s.tagDuvida) out.push({ k: "duvida", txt: "DÚVIDA", cls: "pm-tag-duvida", dica: f.duvidaTxt ? `Dúvida de ${f.duvidaTxt}` : undefined });
         if (f.rv && s.tagRv) out.push({ k: "rv", txt: "RV", cls: "pm-tag-rv" });
         if (f.recriar && s.tagRecriar) out.push({ k: "recriar", txt: "RECRIAR", cls: "pm-tag-recriar" });
         if (f.round && s.tagRound) out.push({ k: "round", txt: "ROUND", cls: "pm-tag-round" });
     }
+    if (settings.store.tagJogo && !a && emJogo(id)) out.unshift({ k: "st-jogo", txt: "EM JOGO", cls: "pm-tag-jogo", dica: "Os dois pagaram e a partida está rolando" });
     // várias na mesma fila: palavras curtas, para o nome do canal caber
     if (out.filter(t => t.k !== "alerta").length > 1) for (const t of out) {
         const c = CURTAS.find(([longo]) => t.txt.startsWith(longo));
@@ -1556,7 +1669,7 @@ function canalRenomeado(channelId: string, nomeNovo: string) {
         log(`#${f.nome} virou #${nomeNovo}: partida nova, etiquetas zeradas`);
         contarPartida(channelId);
         agendarConversa(channelId, 0);
-        filas[channelId] = { hist: {}, nome: nomeNovo, ini: Date.now() };
+        filas[channelId] = filaNova(f, { nome: nomeNovo, ini: Date.now() });
         abriuFila(ChannelStore.getChannel(channelId));
         salvarFilas(); agendarMarcacao();
     }
@@ -1953,8 +2066,7 @@ function calcularAvisos(): Aviso[] {
         if (s.avisoCancelar && deVerdade && f.cancelar && f.cancelar > (f.resp ?? 0) && agora - f.cancelar < 3 * 3_600_000)
             add({ ...base, tipo: "cancelar", desde: f.cancelar, texto: `Pediram para cancelar · há ${minDesde(f.cancelar)} min` });
         if (s.avisoGolpe && f.golpe?.length && !f.golpeOculto) {
-            const nomes = f.golpe.map(g => golpistas[g]?.nome ?? g).join(", ");
-            add({ ...base, tipo: "golpe", desde: f.golpeEm ?? 1, texto: `Marcado como golpe: ${nomes}` });
+            add({ ...base, tipo: "golpe", desde: f.golpeEm ?? 1, texto: f.mesmaChave ? `${f.mesmaChave} usou a chave Pix de ${nomesSuspeitos(f)}` : `Suspeito: ${nomesSuspeitos(f)}` });
         }
         // jogando, ninguém escreve: só avisa se passar do tempo de uma partida. Fila se formando (ninguém pagou) não avisa
         const limite = f.pixOk ? s.tempoJogando || 30 : f.pix === "1/2" ? s.tempoInativa || 10 : Infinity;
@@ -2070,6 +2182,26 @@ function sirene() {
         o.start(t); o.stop(t + 3);
         o.onended = () => ctx.close();
     } catch (e) { log("erro na sirene", e); }
+}
+
+/** pediram tela ou análise e ninguém atendeu: dois toques curtos, uma vez por pedido */
+const jaTocou = new Set<string>();
+function tocarParadas() {
+    if (!settings.store.somTela) return;
+    const limite = Date.now() - (settings.store.tempoAnaliseParada || 5) * 60_000;
+    const a = analises.find(x => (x.status ?? "pendente") === "pendente" && !x.entrouEm && x.pedidaEm < limite && x.pedidaEm > limite - 10 * 60_000
+        && (filas[x.channelId]?.resp ?? 0) < x.pedidaEm && !jaTocou.has(x.channelId + x.pedidaEm));
+    if (!a) return;
+    jaTocou.add(a.channelId + a.pedidaEm);
+    try {
+        const ctx = new AudioContext(), o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime;
+        o.frequency.value = 880;
+        o.connect(g); g.connect(ctx.destination);
+        g.gain.setValueAtTime(0, t);
+        for (const x of [0, .25]) { g.gain.setValueAtTime(.08, t + x); g.gain.setValueAtTime(0, t + x + .13); }
+        o.start(t); o.stop(t + .45);
+        o.onended = () => ctx.close();
+    } catch (e) { log("erro no som da tela", e); }
 }
 
 function alertaPagueAqui(canal: any) {
@@ -2429,7 +2561,7 @@ function filasParaPagar(): FilaParaPagar[] {
         const resta = f.timer && !f.timer.parado ? fimDoPrazo(f) - Date.now() : 0;
         if (resta > 0) avisos.push(`Ainda no prazo, faltam ${mmss(resta)}`);
         if (ganhou.length && !opcoes.some(o => o.ganhou)) avisos.push("Quem ganhou ainda não mandou a chave");
-        if (f.golpe?.length && !f.golpeOculto) avisos.push("Tem jogador marcado como golpe");
+        if (f.golpe?.length && !f.golpeOculto) avisos.push(`Suspeito: ${nomesSuspeitos(f)}`);
         if (f.reembolso) avisos.push("Pediram reembolso");
         return { fila: { canal: id, nome: canal.name }, valorCents: Math.round((valorDaFila(id, canal.name) ?? 0) * 100), opcoes, escolhido: opcoes.findIndex(o => o.ganhou), avisos };
     });
@@ -2538,7 +2670,7 @@ const desenharPainel = seguro("desenharPainel", () => {
         const item = el("div", a.entrouEm ? "pm-item pm-item-call" : "pm-item");
         const cima = el("div", "pm-cima");
         const nomeLimpo = a.canal.replace(/[^\p{L}\p{N}\s\-_.,]/gu, "").trim() || a.canal;
-        const valor = el("span", "pm-valor", `${i + 1}º  ${nomeLimpo}`);
+        const valor = el("span", "pm-valor", `${a.tela && (a.status ?? "pendente") === "pendente" ? "⚠\uFE0E TELA " : `${i + 1}º `} ${nomeLimpo}`);
         valor.title = `Ir para #${a.canal}`;
         valor.onclick = () => irPara(a.guildId, a.channelId, a.messageId);
         const x = el("span", "pm-x", "✕");
@@ -2594,7 +2726,7 @@ const desenharPainel = seguro("desenharPainel", () => {
 const marcarCanais = seguro("marcarCanais", () => {
     agendado = false;
     seguro("botão respostas", botaoRapidasNaBarra)();
-    const ids = new Set([...analises.map(a => a.channelId), ...Object.keys(filas)]);
+    const ids = new Set([...analises.map(a => a.channelId), ...Object.keys(filas), ...(seguro("filas não vistas", filasNaoVistas)() ?? []).map(x => x.id)]);
 
     document.querySelectorAll<HTMLElement>(".pm-tags").forEach(c => {
         if (!ids.has(c.dataset.canal!)) c.remove();
@@ -3172,6 +3304,8 @@ const CSS = `
 .pm-tag-pendente { cursor: default; }
 .pm-tag-ss { background: #f23f43; color: #fff; cursor: default; }
 .pm-tag-vencedor { background: #23a55a; color: #fff; cursor: default; }
+.pm-tag-troco { background: #0fb5ae; color: #001f1e; }
+.pm-tag-jogo { background: #16324f; color: #9ccfff; cursor: default; }
 .pm-tag-tela { background: #111; color: #ffd60a; border-color: #ffd60a; cursor: default; }
 .pm-tag-wo { background: #5865f2; color: #fff; cursor: default; }
 .pm-tag-aqui { background: #fff; color: #111; cursor: default; padding: 0 5px; }
@@ -3492,6 +3626,7 @@ export default definePlugin({
         // a cada segundo: contagem do prazo e o "!" de fila sem resposta
         relogio = setInterval(seguro("relógio", () => {
             if (temTimerAtivo() || Object.keys(filas).length) agendarMarcacao();
+            tocarParadas();
             // avisos mudaram (prazo acabou, minutos passaram...)? redesenha o painel
             if (assinaturaAvisos(calcularAvisos()) !== sigAvisos || assinaturaAtivas() !== sigAtivas) desenharPainel();
         }), 1000);

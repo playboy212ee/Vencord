@@ -4,9 +4,11 @@
  */
 
 import { DATA_DIR } from "@main/utils/constants";
+import { execFile } from "child_process";
+import { randomUUID } from "crypto";
 import { IpcMainInvokeEvent, safeStorage } from "electron";
-import { mkdir, readFile, writeFile } from "fs/promises";
-import { hostname } from "os";
+import { mkdir, readFile, unlink, writeFile } from "fs/promises";
+import { hostname, tmpdir } from "os";
 import { join } from "path";
 
 const SERVIDOR = "https://carteiramediador.shardweb.app";
@@ -108,4 +110,60 @@ export async function carteiraSair(_: IpcMainInvokeEvent, conta: string): Promis
     if (token) await chamar("POST", "/api/sair", {}, token);
     delete (await lerLogins())[conta];
     await gravarLogins();
+}
+
+/* ---------- ler o valor do Pix na imagem do bot (leitor de texto do Windows; não usa internet nem IA) ---------- */
+const LEITOR = `$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
+$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType = WindowsRuntime]
+$metodo = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -like 'IAsyncOperation*1' } | Select-Object -First 1
+function Esperar($op, $tipo) { $t = $metodo.MakeGenericMethod($tipo).Invoke($null, @($op)); $t.Wait(); $t.Result }
+$leitor = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+$dados = [System.IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream((New-Object IO.MemoryStream(, [IO.File]::ReadAllBytes($args[0]))))
+$img = Esperar ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($dados)) ([Windows.Graphics.Imaging.BitmapDecoder])
+# tamanho normal e pela metade: número muito grande só é lido na imagem menor
+foreach ($parte in 1, 2) {
+    $t = New-Object Windows.Graphics.Imaging.BitmapTransform
+    $t.ScaledWidth = [uint32]($img.PixelWidth / $parte); $t.ScaledHeight = [uint32]($img.PixelHeight / $parte)
+    $t.InterpolationMode = [Windows.Graphics.Imaging.BitmapInterpolationMode]::Fant
+    $mapa = Esperar ($img.GetSoftwareBitmapAsync([Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8, [Windows.Graphics.Imaging.BitmapAlphaMode]::Premultiplied, $t, [Windows.Graphics.Imaging.ExifOrientationMode]::IgnoreExifOrientation, [Windows.Graphics.Imaging.ColorManagementMode]::DoNotColorManage)) ([Windows.Graphics.Imaging.SoftwareBitmap])
+    (Esperar ($leitor.RecognizeAsync($mapa)) ([Windows.Media.Ocr.OcrResult])).Lines | ForEach-Object { $_.Text }
+}
+`;
+let lendo: Promise<unknown> = Promise.resolve();
+let leitorPronto = false;
+
+async function baixarImagem(url: string): Promise<Buffer | null> {
+    const r = await fetch(url, { signal: AbortSignal.timeout(10_000), redirect: "error" }).catch(() => null);
+    if (!r?.ok || !/^image\//.test(r.headers.get("content-type") ?? "")) return null;
+    const b = Buffer.from(await r.arrayBuffer());
+    return b.length <= 8e6 ? b : null;
+}
+
+/** só imagem guardada no próprio Discord; uma por vez */
+export async function lerImagem(_: IpcMainInvokeEvent, endereco: string): Promise<string> {
+    if (process.platform !== "win32") return "";
+    let u: URL;
+    try { u = new URL(endereco); } catch { return ""; }
+    if (u.protocol !== "https:" || u.port || !/^(cdn\.discordapp\.com|media\.discordapp\.net|images-ext-\d\.discordapp\.net)$/.test(u.hostname)) return "";
+    const ler = async () => {
+        // o Discord converte para PNG, que todo Windows abre
+        const png = new URL(u);
+        if (png.hostname === "cdn.discordapp.com") png.hostname = "media.discordapp.net";
+        png.searchParams.set("format", "png");
+        const dados = await baixarImagem(png.href) ?? await baixarImagem(u.href);
+        if (!dados) return "";
+        const script = join(DATA_DIR, "painel-ler-imagem.ps1"), arq = join(tmpdir(), `painel-${randomUUID()}.png`);
+        if (!leitorPronto) { await mkdir(DATA_DIR, { recursive: true }); await writeFile(script, LEITOR); leitorPronto = true; }
+        await writeFile(arq, dados);
+        try {
+            return await new Promise<string>(ok => execFile(join(process.env.SystemRoot ?? "C:\\Windows", "System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
+                ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, arq], { windowsHide: true, timeout: 15_000, encoding: "utf8" }, (e, saida) => ok(e ? "" : saida)));
+        } finally { await unlink(arq).catch(() => { }); }
+    };
+    const vez = lendo.then(ler, ler);
+    lendo = vez.catch(() => { });
+    return vez;
 }

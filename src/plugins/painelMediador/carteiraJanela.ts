@@ -25,6 +25,7 @@ export interface Ambiente {
     aoEnviar?(fila: Fila, valorCents: number): void;        // confirmou: a janela fecha e o canal mostra PAGANDO
     aoFalhar?(fila: Fila): void;                            // não foi enviado: o canal volta ao normal
     aoAceitar?(p: Pagamento): void;                         // Pix aceito pela carteira (pode ainda estar saindo)
+    valorFila?(fila: Fila): number;                         // centavos; 0 = não sabe
     log(msg: string, e?: unknown): void;
 }
 
@@ -180,6 +181,11 @@ async function enviarPix(amb: Ambiente, tipo: "PAGAR" | "REEMBOLSO", fila: Fila 
         return { erro: e instanceof ErroApi ? e : new ErroApi("ERRO", msgErro(e)) };
     }
 }
+/** mais que o dobro da fila e pelo menos R$ 5 a mais (revanche paga até o dobro) */
+const valorEstranho = (amb: Ambiente, fila: Fila | null, cents: number) => {
+    const v = fila ? amb.valorFila?.(fila) ?? 0 : 0;
+    return v > 0 && cents > v * 2 && cents - v >= 500 ? v : 0;
+};
 const podeForcar = (e?: ErroApi) => e?.code === "FILA_JA_PAGA" || e?.code === "REPETIDO";
 
 /** confirmação do Pix; "itens" com mais de um = reembolso da fila. Depois de confirmar, a janela fecha e quem acompanha é o painel */
@@ -198,7 +204,7 @@ export async function confirmarPix(amb: Ambiente, tipo: "PAGAR" | "REEMBOLSO", f
         }
         const total = itens.reduce((s, i) => s + i.valorCents + me.taxaPixCents, 0);
         const falta = total - me.saldoCents;
-        const erro = el("div", "pmc-erro");
+        const erro = el("div", "pmc-erro"), estranho = tipo === "PAGAR" ? valorEstranho(amb, fila, itens[0].valorCents) : 0;
         const enviar = async (forcar: boolean) => {
             j.fechar();
             const r = await enviarPix(amb, tipo, fila, itens, forcar);
@@ -218,10 +224,11 @@ export async function confirmarPix(amb: Ambiente, tipo: "PAGAR" | "REEMBOLSO", f
                 el("dt", "", "Taxa"), el("dd", "", dinheiro(me.taxaPixCents * itens.length)),
                 el("dt", "", "Sai da carteira"), el("dd", "", dinheiro(total)),
                 el("dt", "", "Saldo depois"), el("dd", falta > 0 ? "pmc-ruim" : "", dinheiro(me.saldoCents - total))),
+            estranho ? el("div", "pmc-estranho", el("b", "", "⚠ Valor bem maior que a fila"), el("div", "", `A fila é de ${dinheiro(estranho)} e você vai enviar ${dinheiro(itens[0].valorCents)}.`)) : "",
             erro,
             falta > 0
                 ? el("div", "pmc-linha", el("div", "pmc-erro", `Faltam ${dinheiro(falta)}.`), botao("Depositar", "pmc-pri", () => { j.fechar(); abrirCarteira(amb); }))
-                : el("div", "pmc-linha", botao("Cancelar", "pmc-sec", j.fechar), botao("Confirmar Pix", "pmc-pri", () => enviar(false)))
+                : el("div", "pmc-linha", botao(estranho ? "Corrigir valor" : "Cancelar", estranho ? "pmc-pri" : "pmc-sec", j.fechar), botao(estranho ? "Enviar mesmo assim" : "Confirmar Pix", estranho ? "pmc-perigo" : "pmc-pri", () => enviar(false)))
         );
     };
 
@@ -266,11 +273,12 @@ export async function pagarFilas(amb: Ambiente, lista: FilaParaPagar[]) {
             quem.value = String(x.escolhido);
             const chave = el("div", "pmc-sub"), alerta = el("div", "pmc-erro pmc-alerta");
             const destino = () => x.opcoes[Number(quem.value)];
+            const estranha = () => valorEstranho(amb, x.fila, lerCentavos(valor.value));
             const pronto = () => !!destino() && lerCentavos(valor.value) > 0;
             const conferir = () => {
                 const d = destino();
                 chave.textContent = d ? `${d.chaveTipo ?? "chave"} ${d.chave}` : x.opcoes.length ? "" : "Ninguém mandou a chave Pix nessa fila";
-                alerta.textContent = [...d && !d.ganhou && x.opcoes.some(o => o.ganhou) ? ["Essa chave não é de quem ganhou"] : [], ...x.avisos].join(" · ");
+                alerta.textContent = [...estranha() ? ["Valor bem maior que a fila"] : [], ...d && !d.ganhou && x.opcoes.some(o => o.ganhou) ? ["Essa chave não é de quem ganhou"] : [], ...x.avisos].join(" · ");
                 marca.disabled = !pronto();
                 if (marca.disabled) marca.checked = false;
                 somar();
@@ -281,11 +289,14 @@ export async function pagarFilas(amb: Ambiente, lista: FilaParaPagar[]) {
             const linha = el("div", "pmc-fila", marca,
                 el("div", "pmc-fila-quem", el("label", "pmc-fila-nome", x.fila.nome), umSo ? el("div", "", x.opcoes[0].jogadorNome) : x.opcoes.length ? quem : null, chave, alerta), valor);
             linha.querySelector("label")!.onclick = () => { if (!marca.disabled) { marca.checked = !marca.checked; somar(); } };
-            return { x, marca, valor, destino, pronto, conferir, alerta, linha };
+            return { x, marca, valor, destino, pronto, conferir, alerta, linha, estranha };
         });
 
         const resumo = el("div", "pmc-sub");
-        const confirmar = botao("", "pmc-pri", () => {
+        const confirmar = botao("", "pmc-pri", b => {
+            // valor bem maior que a fila: pede mais um toque
+            const ruim = linhas.find(l => l.marca.checked && l.estranha());
+            if (ruim && b.dataset.ok !== "1") { b.dataset.ok = "1"; b.textContent = `${dinheiro(lerCentavos(ruim.valor.value))} na fila de ${dinheiro(ruim.estranha())}? Toque de novo`; return; }
             const escolhidas = linhas.filter(l => l.marca.checked && l.pronto()).map(l => {
                 const { ganhou, ...d } = l.destino();
                 return { fila: l.x.fila, item: { ...d, valorCents: lerCentavos(l.valor.value) } };
@@ -303,6 +314,7 @@ export async function pagarFilas(amb: Ambiente, lista: FilaParaPagar[]) {
             resumo.textContent = !m.length ? `Saldo: ${dinheiro(me.saldoCents)}`
                 : depois < 0 ? `Sai ${dinheiro(total)} com as taxas. Faltam ${dinheiro(-depois)}.` : `Sai ${dinheiro(total)} com as taxas. Sobra ${dinheiro(depois)}.`;
             resumo.classList.toggle("pmc-ruim", depois < 0);
+            delete confirmar.dataset.ok;
             confirmar.textContent = m.length ? `Confirmar ${m.length} Pix` : "Marque uma fila";
             confirmar.disabled = !m.length || depois < 0;
             depositar.style.display = depois < 0 ? "" : "none";
@@ -582,6 +594,7 @@ export const CARTEIRA_CSS = `
 .pmc-pix { border-bottom: 1px solid #262231; }
 .pmc-pix summary { display: flex; align-items: center; gap: 10px; padding: 10px 0; cursor: pointer; list-style: none; }
 .pmc-pix-quem { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.pmc-estranho { margin: 10px 0; padding: 10px 12px; border: 1px solid #f0b232; border-radius: 10px; color: #f0b232; font-size: 13px; line-height: 1.45; }
 .pmc-compr { display: block; width: 100%; min-height: 120px; border-radius: 14px; margin: 10px 0; }
 .pmc-pix-mais { padding: 0 0 12px; }
 .pmc-st { font-size: 12px; font-weight: 600; min-width: 66px; text-align: right; color: #a49eb5; }
