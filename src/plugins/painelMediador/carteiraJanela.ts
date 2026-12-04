@@ -118,7 +118,7 @@ function botoesComprovante(amb: Ambiente, p: Pagamento) {
         } catch (e) { amb.log("erro ao copiar comprovante", e); setTimeout(() => { b.textContent = "Não deu para copiar"; }); }
     })));
     if (amb.mandarComprovante) linha.append(botao("Anexar no chat", "pmc-sec", b => ocupado(b, "Gerando…", async () => {
-        try { amb.mandarComprovante!(await gerarComprovante(p), p.fila_canal); } catch (e) { amb.log("erro no comprovante", e); }
+        try { amb.mandarComprovante!(await gerarComprovante(p), p.fila_canal); } catch (e) { amb.log("erro no comprovante", e); setTimeout(() => { b.textContent = "Não deu para anexar"; }); }
     })));
     return linha;
 }
@@ -364,7 +364,19 @@ function linhaPix(amb: Ambiente, p: Pagamento, aberto = false, recarregar?: () =
     const dentro = el("div", "pmc-pix-mais", el("div", "pmc-sub", `${p.chave_tipo} ${p.chave}`),
         p.motivo && el("div", "pmc-sub", `Motivo: ${MOTIVOS[p.motivo] ?? p.motivo}`), p.e2e && el("div", "pmc-sub", `Código do Pix: ${p.e2e}`));
     if (p.status === "FALHOU" || p.status === "CANCELADO") dentro.append(el("div", "pmc-sub", "O valor e a taxa voltaram para a carteira."));
-    if (p.status === "PAGO") dentro.append(botoesComprovante(amb, p));
+    if (p.status === "PAGO") {
+        const img = el("img", "pmc-compr");
+        img.alt = "Comprovante do Pix";
+        dentro.append(img, botoesComprovante(amb, p));
+        // só desenha quando a pessoa abre esse Pix
+        const mostrar = () => {
+            if (!d.open || img.src) return;
+            desenharComprovante(p, logo).then((cv: HTMLCanvasElement) => { img.src = cv.toDataURL("image/png"); })
+                .catch((e: unknown) => { amb.log("erro ao mostrar comprovante", e); img.replaceWith(el("div", "pmc-erro", "Não deu para mostrar o comprovante.")); });
+        };
+        d.ontoggle = mostrar;
+        mostrar();
+    }
     const erro = el("div", "pmc-erro");
     if (recarregar && (p.status === "FALHOU" || p.status === "CANCELADO") && !p.repetido_por)
         dentro.append(botao("Tentar de novo", "pmc-sec", b => {
@@ -570,6 +582,7 @@ export const CARTEIRA_CSS = `
 .pmc-pix { border-bottom: 1px solid #262231; }
 .pmc-pix summary { display: flex; align-items: center; gap: 10px; padding: 10px 0; cursor: pointer; list-style: none; }
 .pmc-pix-quem { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.pmc-compr { display: block; width: 100%; min-height: 120px; border-radius: 14px; margin: 10px 0; }
 .pmc-pix-mais { padding: 0 0 12px; }
 .pmc-st { font-size: 12px; font-weight: 600; min-width: 66px; text-align: right; color: #a49eb5; }
 .pmc-st-pago { color: #4ade80; } .pmc-st-falhou, .pmc-st-cancelado { color: #ff9a9f; } .pmc-st-and { color: #ffd98a; } .pmc-st-devolvido { color: #a5b4fc; }

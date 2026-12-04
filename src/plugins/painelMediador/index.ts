@@ -1608,6 +1608,7 @@ const jaEnviadas: Record<string, Map<string, string>> = {};
 const faseDesde: Record<string, { fase: string; t: number; }> = {};
 let siteFechado = 0;                     // o servidor avisou que o site ainda não abriu para esta conta
 let sigVivo = "", ultimoVivo = 0, sigServs = "";
+let siteEspera = 0;
 let mandando = false;
 
 // o site mostra a mensagem igual à do Discord: o texto vai cru, só as menções viram nome (entre \uE000 e \uE001)
@@ -1717,7 +1718,7 @@ async function mandarConversa(e: { chave: string; fim: boolean; }): Promise<bool
 }
 
 async function mandarParaSite() {
-    if (mandando || trocando || semLogin || !carregado || !settings.store.sincronizar || !Native?.carteiraApi || Date.now() < Math.max(siteFechado, sincEspera)) return;
+    if (mandando || trocando || semLogin || !carregado || !settings.store.sincronizar || !Native?.carteiraApi || Date.now() < Math.max(siteFechado, siteEspera)) return;
     mandando = true;
     try {
         const lst = filasAtivas().map(x => {
@@ -1729,7 +1730,7 @@ async function mandarParaSite() {
             const servidores = Object.values(GuildStore.getGuilds()).map((g: any) => ({ id: g.id, nome: g.name, icone: g.icon ? `https://cdn.discordapp.com/icons/${g.id}/${g.icon}.png?size=96` : undefined }));
             const ss = minhaConta() + JSON.stringify(servidores);
             const r = await Native.carteiraApi(minhaConta(), "POST", "/api/aovivo", { ver: gitHash, filas: lst, servidores: ss === sigServs ? undefined : servidores });
-            if (r.status !== 200) { sincEspera = Date.now() + 15_000; return; }
+            if (r.status !== 200) { siteEspera = Date.now() + 15_000; return; }
             const nova = !!r.json?.nova && Date.now() > adiarVersao;
             if (nova !== versaoNova) { versaoNova = nova; desenharPainel(); }
             if (r.json?.aberto === false) { siteFechado = Date.now() + 3_600_000; return; }
@@ -3172,7 +3173,7 @@ export default definePlugin({
             if (Object.keys(pixCarteira).length) conferirPix().catch(e => log("erro ao conferir Pix", e));
             recuperarEnvios().catch(e => log("erro ao recuperar envio", e));
         }, 4_000);
-        sincronizador = setInterval(() => { sincronizar().then(mandarParaSite).catch(e => log("erro ao sincronizar", e)); }, 3_000);
+        sincronizador = setInterval(() => { sincronizar().catch(e => log("erro ao sincronizar", e)).then(mandarParaSite).catch(e => log("erro ao mandar para o site", e)); }, 3_000);
         // contagem do prazo: atualiza as etiquetas a cada segundo enquanto tiver prazo rodando
         // a cada segundo: contagem do prazo e o "!" de fila sem resposta
         relogio = setInterval(seguro("relógio", () => {
