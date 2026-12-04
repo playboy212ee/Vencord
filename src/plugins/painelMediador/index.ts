@@ -215,10 +215,10 @@ const settings = definePluginSettings({
         description: "Mostrar botão 'Responder com IA' nas perguntas dos jogadores (marque os canais de regras: botão direito no canal)",
         default: true
     },
-    iaDireto: {
+    iaEnviaSozinha: {
         type: OptionType.BOOLEAN,
-        description: "IA: enviar a resposta na hora, sem mostrar antes",
-        default: false
+        description: "IA: clicou, ela já responde sozinha, mesmo se você sair da conversa (desligado = mostra a resposta antes)",
+        default: true
     },
     respostasRapidas: {
         type: OptionType.BOOLEAN,
@@ -3020,58 +3020,63 @@ async function perguntarIA(message: any): Promise<string> {
     return porEmojis(r.texto, emojis);
 }
 
-const pedidasIA = new Set<string>();             // mensagens escolhidas no botão direito
-const respostasIA = new Map<string, string>();   // a mensagem some e volta quando você rola a tela
+/** fica fora da tela: você pode ir para outra conversa enquanto a IA responde */
+interface PedidoIA { estado?: "pensando" | "enviando" | "ok"; texto?: string; erro?: string; }
+const pedidosIA = new Map<string, PedidoIA>();
+function mudarIA(message: any, x: PedidoIA | null) {
+    if (x) pedidosIA.set(message.id, x); else pedidosIA.delete(message.id);
+    if (pedidosIA.size > 300) pedidosIA.delete(pedidosIA.keys().next().value!);
+    updateMessage(message.channel_id, message.id);
+}
+function falhaIA(message: any, x: PedidoIA) {
+    mudarIA(message, x);
+    if (SelectedChannelStore.getChannelId() !== message.channel_id)
+        showToast({ text: `IA em #${(ChannelStore.getChannel(message.channel_id) as any)?.name}: ${x.erro}`, variant: "critical" });
+}
+
+async function enviarIA(message: any, texto: string) {
+    mudarIA(message, { estado: "enviando", texto });
+    try {
+        const canal: any = ChannelStore.getChannel(message.channel_id);
+        await sendMessage(message.channel_id, { content: texto }, true, {
+            messageReference: { guild_id: canal?.guild_id, channel_id: message.channel_id, message_id: message.id }
+        } as any);
+        mudarIA(message, { estado: "ok" });
+    } catch (e) {
+        log("erro ao enviar resposta da IA", e);
+        falhaIA(message, { texto, erro: "Não deu para enviar. Tente de novo." });
+    }
+}
+
+async function responderIA(message: any) {
+    const antes = pedidosIA.get(message.id);
+    if (antes?.estado && antes.estado !== "ok") return; // já está respondendo
+    mudarIA(message, { estado: "pensando" });
+    try {
+        const texto = await perguntarIA(message);
+        if (settings.store.iaEnviaSozinha) await enviarIA(message, texto); else mudarIA(message, { texto });
+    } catch (e: any) {
+        log("erro na IA", e);
+        falhaIA(message, { erro: e?.code === "HTTP_401" ? "Conecte a carteira primeiro: botão 💼 na barra de mensagem." : e?.status === 403 ? "Você não tem acesso ao canal de regras." : e?.message || "A IA não respondeu. Tente de novo." });
+    }
+}
+
 const menuMensagem: NavContextMenuPatchCallback = (children, { message }: any) => {
     if (!settings.store.botaoIA || !message || message.author?.bot || message.author?.id === minhaConta() || !(ChannelStore.getChannel(message.channel_id) as any)?.guild_id || !textoComEncaminhadas(message)) return;
-    children.push(React.createElement(Menu.MenuItem, {
-        id: "pm-ia", label: "Responder com IA", action: () => { pedidasIA.add(message.id); updateMessage(message.channel_id, message.id); }
-    }));
+    children.push(React.createElement(Menu.MenuItem, { id: "pm-ia", label: "Responder com IA", action: () => responderIA(message) }));
 };
 
 function BotaoIA({ message }: { message: any; }) {
-    const [texto, setTexto] = React.useState(respostasIA.get(message.id) ?? "");
-    const [estado, setEstado] = React.useState<"" | "pensando" | "enviando" | "ok">("");
-    const [erro, setErro] = React.useState("");
-    const guardar = (t: string) => { if (t) respostasIA.set(message.id, t); else respostasIA.delete(message.id); setTexto(t); };
-
-    const enviar = async (t: string) => {
-        setEstado("enviando");
-        try {
-            const canal: any = ChannelStore.getChannel(message.channel_id);
-            await sendMessage(message.channel_id, { content: t }, true, {
-                messageReference: { guild_id: canal?.guild_id, channel_id: message.channel_id, message_id: message.id }
-            } as any);
-            guardar("");
-            setEstado("ok");
-        } catch (e) {
-            log("erro ao enviar resposta da IA", e);
-            guardar(t); setEstado(""); setErro("Não deu para enviar. Tente de novo.");
-        }
-    };
-    const pedir = async () => {
-        setErro(""); setEstado("pensando");
-        try {
-            const t = await perguntarIA(message);
-            if (settings.store.iaDireto) return await enviar(t);
-            guardar(t);
-        } catch (e: any) {
-            log("erro na IA", e);
-            setErro(e?.code === "HTTP_401" ? "Conecte a carteira primeiro: botão 💼 na barra de mensagem." : e?.status === 403 ? "Você não tem acesso ao canal de regras." : e?.message || "A IA não respondeu. Tente de novo.");
-        }
-        setEstado("");
-    };
-    React.useEffect(() => { if (pedidasIA.delete(message.id)) pedir(); }, [message]);
-
+    const { estado, texto, erro } = pedidosIA.get(message.id) ?? {};
     const bt = (rotulo: string, onClick: () => void) => React.createElement("button", { key: rotulo, className: "pm-vitoria pm-iabt", onClick, disabled: !!estado }, rotulo);
-    if (!texto) return React.createElement("div", { className: "pm-ia-linha" },
-        bt(estado === "pensando" ? "Pensando..." : estado === "enviando" ? "Enviando..." : estado === "ok" ? "✓ Respondido" : "✨ Responder com IA", pedir),
-        erro && React.createElement("span", { className: "pm-ia-erro" }, erro));
+    const aviso = erro && React.createElement("span", { className: "pm-ia-erro" }, erro);
+    if (!texto || estado) return React.createElement("div", { className: "pm-ia-linha" },
+        bt(estado === "pensando" ? "Pensando..." : estado === "enviando" ? "Enviando..." : estado === "ok" ? "✓ Respondido" : "✨ Responder com IA", () => responderIA(message)), aviso);
     return React.createElement("div", { className: "pm-ia" },
         React.createElement("div", null, Parser.parse(texto, true, { channelId: message.channel_id })),
         React.createElement("div", { className: "pm-ia-linha" },
-            bt("Enviar", () => enviar(texto)), bt("Editar", () => { insertTextIntoChatInputBox(texto); guardar(""); }), bt("Outra", pedir), bt("Fechar", () => guardar("")),
-            erro && React.createElement("span", { className: "pm-ia-erro" }, erro)));
+            bt("Enviar", () => enviarIA(message, texto)), bt("Editar", () => { insertTextIntoChatInputBox(texto); mudarIA(message, null); }),
+            bt("Outra", () => responderIA(message)), bt("Fechar", () => mudarIA(message, null)), aviso));
 }
 
 /* ================= CSS ================= */
@@ -3359,7 +3364,7 @@ export default definePlugin({
             if (props.isMessageSnapshot || !m) return null;
             const fila = ehFila(ChannelStore.getChannel(m.channel_id)), botoes: any[] = [];
             const pergunta = fila && !m.author?.bot && m.author?.id !== minhaConta() && ehPergunta(textoComEncaminhadas(m));
-            const ia = settings.store.botaoIA && (pergunta || pedidasIA.has(m.id) || respostasIA.has(m.id)) && React.createElement(BotaoIA, { key: "ia", message: m });
+            const ia = settings.store.botaoIA && (pergunta || pedidosIA.has(m.id)) && React.createElement(BotaoIA, { key: "ia", message: m });
             if (!fila) return ia || null;
             if (settings.store.botaoVitoria && !m.author?.bot && temImagem(m))
                 botoes.push(React.createElement(BotaoVitoria, { key: "v", message: m }));
