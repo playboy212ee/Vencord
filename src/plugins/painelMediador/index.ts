@@ -374,6 +374,7 @@ interface Fila {
     timer?: { inicio: number; autor: string; parado?: number; motivo?: string; liberado?: number; };
     vencedor?: { ids: string[]; nome?: string; em: number; };   // "Vencedor definido!" do bot
     rvPor?: string;                                  // quem pediu o RV que vale
+    tela?: boolean;                                  // um jogador pediu tela, meet ou call
     marcado?: boolean;                               // te marcaram nessa aposta
     jog?: string[];                                  // os 2 jogadores
     modo?: string;                                   // "1x1", "2x2"... (para a IA saber quais regras valem)
@@ -1100,7 +1101,9 @@ function processarFila(m: any) {
     }
 
     // "tela fulano", "meet", "call": o jogador pediu análise (opção que vem desligada)
-    if (settings.store.analisePorPalavra && texto && !f.v && !f.pago && temPalavra(texto, settings.store.palavrasAnalise)
+    const pediuTela = !!texto && temPalavra(texto, settings.store.palavrasAnalise);
+    if (pediuTela && !f.tela) { f.tela = true; mudou = true; }
+    if (settings.store.analisePorPalavra && pediuTela && !f.v && !f.pago
         && !analises.some(a => a.channelId === m.channel_id)) pedirAnalise(m, nomeDe(autor.id, canal?.guild_id) ?? autor.username);
 
     // histórico (print) + chave pix do mesmo jogador -> começa o prazo de pagar
@@ -1402,7 +1405,9 @@ function etiquetasDoCanal(id: string): Etiqueta[] {
         // a última call em que você entrou e ainda não decidiu
         if (a.entrouEm && st === "pendente" && !analises.some(x => (x.status ?? "pendente") === "pendente" && (x.entrouEm ?? 0) > a.entrouEm!))
             out.push({ k: "st-aqui", txt: "AQUI", cls: "pm-tag-aqui", dica: "Você está nesta análise" });
-        out.push({ k: "st-" + st, txt: pos ? `${STATUS_TEXTO[st]} ${pos}` : STATUS_TEXTO[st], cls: "pm-tag-" + st });
+        // pediram tela (ou o bot pôs TELA no nome do canal): símbolo e cor diferentes da análise comum
+        const tela = st === "pendente" && (filas[id]?.tela || /(?<![\p{L}\p{N}])tela(?![\p{L}\p{N}])/iu.test((ChannelStore.getChannel(id) as any)?.name ?? a.canal));
+        out.push({ k: "st-" + st, txt: tela ? `⚠\uFE0E TELA ${pos}` : pos ? `${STATUS_TEXTO[st]} ${pos}` : STATUS_TEXTO[st], cls: tela ? "pm-tag-tela" : "pm-tag-" + st });
     }
     const f = filas[id];
     if (f?.golpe?.length && !f.golpeOculto && settings.store.tagGolpe) {
@@ -3167,6 +3172,7 @@ const CSS = `
 .pm-tag-pendente { cursor: default; }
 .pm-tag-ss { background: #f23f43; color: #fff; cursor: default; }
 .pm-tag-vencedor { background: #23a55a; color: #fff; cursor: default; }
+.pm-tag-tela { background: #111; color: #ffd60a; border-color: #ffd60a; cursor: default; }
 .pm-tag-wo { background: #5865f2; color: #fff; cursor: default; }
 .pm-tag-aqui { background: #fff; color: #111; cursor: default; padding: 0 5px; }
 .pm-tag-timer { background: #1e1f22; color: #f0b232; border-color: #f0b232; }
