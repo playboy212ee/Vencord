@@ -719,13 +719,16 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, txt?: s
 
 /* ================= salvar ================= */
 async function salvar() {
+    if (!carregado) return;
     try { await DataStore.set(STORE_KEY, analises); } catch (e) { log("erro ao salvar análises", e); }
 }
 async function salvarTickets() {
+    if (!carregado) return;
     try { await DataStore.set(TICKET_KEY, tickets); } catch (e) { log("erro ao salvar tickets", e); }
 }
 let salvarFilasT: ReturnType<typeof setTimeout> | null = null;
 function salvarFilas() {
+    if (!carregado) return;
     if (salvarFilasT) clearTimeout(salvarFilasT);
     salvarFilasT = setTimeout(() => DataStore.set(FILA_KEY, filas).catch(e => log("erro ao salvar filas", e)), 500);
 }
@@ -1178,6 +1181,7 @@ let regrasIA: Record<string, TipoRegra> = {}; // canal de regras -> para quais p
 let salas: Record<string, string> = {};  // quanto você ganha por fila em cada servidor
 
 function salvarHistorico() {
+    if (!carregado) return; // mensagem que chega enquanto o Discord abre não pode gravar por cima do que estava guardado
     // guarda só os últimos 8 dias
     const limite = Date.now() - 8 * 86_400_000;
     historico.pagos = historico.pagos.filter(p => p.em > limite);
