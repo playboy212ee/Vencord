@@ -126,10 +126,10 @@ export function configurarSala(org: string, atual: CobrancaSala | undefined, ler
     };
     const valor = campo("Valor para recriar a sala", "0,50", atual ? (atual.cents / 100).toFixed(2).replace(".", ",") : "");
     const chave = campo("Sua chave Pix", "CPF, celular, e-mail ou aleatória", atual?.chave ?? "");
-    const nome = campo("Nome de quem recebe", "Como aparece no banco", atual?.nome ?? "");
+    const nome = campo("Nome de quem recebe (opcional)", "Como aparece no banco", atual?.nome ?? "");
     const ok = () => {
         const cents = lerCentavos(valor.i.value), k = lerChave(chave.i.value.trim()), quem = nome.i.value.trim();
-        erro.textContent = !cents ? "Coloque o valor." : !k ? "Essa chave Pix não é válida." : !quem ? "Coloque o nome de quem recebe." : "";
+        erro.textContent = !cents ? "Coloque o valor." : !k ? "Essa chave Pix não é válida." : "";
         if (erro.textContent) return;
         j.fechar();
         salvar({ chave: k!, nome: quem.slice(0, 60), cents });
