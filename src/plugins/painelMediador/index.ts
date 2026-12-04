@@ -557,12 +557,12 @@ function extrairChave(texto: string): Chave | null {
     const curta = (s: string) => t.replace(s, "").replace(/[^\p{L}]/gu, "").length <= 12;
 
     // CNPJ: 00.000.000/0000-00 ou 00000000000000; alfanumérico só com a pontuação (12.ABC.345/01DE-35)
-    for (const x of texto.matchAll(/(?<![\w.])(\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}|[a-z0-9]{2}\.[a-z0-9]{3}\.[a-z0-9]{3}\/[a-z0-9]{4}-\d{2})(?![\w.])/gi)) {
+    for (const x of texto.matchAll(/(?<![\w.])(\d{2}[-.,/ ]{0,3}\d{3}[-.,/ ]{0,3}\d{3}[-.,/ ]{0,3}\d{4}[-.,/ ]{0,3}\d{2}|[a-z0-9]{2}\.[a-z0-9]{3}\.[a-z0-9]{3}\/[a-z0-9]{4}-\d{2})(?!\.?\w)/gi)) {
         const c = x[1].replace(/[^a-z0-9]/gi, "").toUpperCase();
         if (cnpjValido(c) && !ehDoJogo && (falaPix || /cnpj/.test(t) || curta(x[1].toLowerCase()))) return { tipo: "cnpj", valor: c };
     }
-    // CPF: 000.000.000-00 ou 00000000000 (com dígito verificador válido)
-    for (const x of t.matchAll(/(?<![\d.])(\d{3}\.?\d{3}\.?\d{3}-?\d{2})(?![\d.])/g)) {
+    // CPF: 000.000.000-00 ou 00000000000 (com dígito verificador válido); aceita trocar os sinais: 000.000.000.00, 000 000 000 00
+    for (const x of t.matchAll(/(?<![\d.])(\d{3}[-.,/ ]{0,3}\d{3}[-.,/ ]{0,3}\d{3}[-.,/ ]{0,3}\d{2})(?!\.?\d)/g)) {
         const d = x[1].replace(/\D/g, "");
         if (cpfValido(d) && !ehDoJogo && (falaPix || curta(x[1]))) return { tipo: "cpf", valor: d };
     }
