@@ -1072,7 +1072,10 @@ function salaNoNome(nome: string): number {
 /** deu o comando de vitória: conta 1 partida (só uma vez por fila) */
 function contarPartida(channelId: string) {
     const f = filas[channelId];
-    if (!f?.v || historico.partidas.some(p => p.channelId === channelId && p.v === f.v!.em)) return;
+    if (!f?.v) return;
+    // a mesma fila nunca conta duas vezes; canal que virou outra partida (f.ini) conta de novo
+    const num = numeroDaFila(f.nome ?? "");
+    if (historico.partidas.some(p => p.channelId === channelId && (p.v === f.v!.em || numeroDaFila(p.canal) === num && p.v >= (f.ini ?? 0)))) return;
     const { em, org, orgId } = f.v;
     historico.partidas.push({ channelId, canal: f.nome ?? "", valor: valorDaFila(channelId), v: em, em: Date.now(), org, orgId, jog: f.jog, g: salaNoNome(org) || undefined });
     agendarConversa(channelId, 5000);
