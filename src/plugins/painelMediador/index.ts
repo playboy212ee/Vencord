@@ -25,7 +25,7 @@ import { definePluginSettings } from "@api/Settings";
 import { checkForUpdates, update } from "@utils/updater";
 import { insertTextIntoChatInputBox, sendMessage } from "@utils/discord";
 import definePlugin, { IconComponent, OptionType, PluginNative } from "@utils/types";
-import { abrirCarteira, type Ambiente, CARTEIRA_CSS, confirmarPix, dinheiro, ErroApi, gerarComprovante, FINAIS, type FilaParaPagar, type Pagamento, pagarFilas, verPix } from "./carteiraJanela";
+import { abrirCarteira, type Ambiente, CARTEIRA_CSS, confirmarPix, dinheiro, ErroApi, FINAIS, type FilaParaPagar, type Pagamento, pagarFilas, verPix } from "./carteiraJanela";
 import { lerModo, type Modo, porEmojis, regraVale, semDados, semMencoes, TIPOS_REGRA, type TipoRegra } from "./regrasIA";
 import { diferencas, lerCobranca, lerRecebido, type Recebido } from "./recebidos";
 import { type Pedacos, Sincronia } from "./sincronia";
@@ -312,11 +312,9 @@ const settings = definePluginSettings({
     },
     somAlerta: { type: OptionType.BOOLEAN, description: "Tocar a sirene no alerta de Pague aqui", default: true },
 
-    somTela: { type: OptionType.BOOLEAN, description: "Tocar um aviso curto quando pediram tela ou análise e ninguém atendeu (usa o tempo da análise parada)", default: true },
     tagJogo: { type: OptionType.BOOLEAN, description: "Etiqueta EM JOGO quando os dois pagaram e a partida está rolando", default: true },
     tagTroco: { type: OptionType.BOOLEAN, description: "Etiqueta +1,00 ou −1,00 quando pagaram a mais ou a menos", default: true },
     lerImagemPix: { type: OptionType.BOOLEAN, description: "Ler o valor do Pix quando o bot manda em imagem (o próprio Windows lê, não usa IA)", default: true },
-    comprovantePronto: { type: OptionType.BOOLEAN, description: "Quando o Pix cair, deixar o comprovante pronto para enviar na fila que está aberta", default: false },
 
     /* ---- resumo do dia ---- */
     taxaFila: {
@@ -1396,17 +1394,9 @@ const ambiente: Ambiente = {
     log
 };
 
-/** o Pix caiu e a fila está aberta: o comprovante fica pronto na caixa de mensagem */
-async function prepararComprovante(canalId: string | null, pegar: () => Promise<Pagamento>) {
-    if (!settings.store.comprovantePronto || !canalId || SelectedChannelStore.getChannelId() !== canalId) return;
-    const arq = await gerarComprovante(await pegar()), canal: any = ChannelStore.getChannel(canalId);
-    if (canal && SelectedChannelStore.getChannelId() === canalId) UploadHandler.promptToUpload([arq], canal, DraftType.ChannelMessage);
-}
-
 function registrarPix(p: Pagamento) {
     const reembolso = p.tipo === "REEMBOLSO";
     const terminou = p.status === "PAGO";
-    if (terminou) prepararComprovante(p.fila_canal, async () => p).catch(e => log("erro no comprovante", e));
     if (!terminou && !pixCarteira[p.id]) {
         pixCarteira[p.id] = {
             conta: minhaConta(), canal: p.fila_canal ?? "", nome: p.fila_nome ?? "", jogador: p.jogador_nome,
@@ -1445,7 +1435,6 @@ function terminarPix(id: string, status: string) {
     if (!x || x.fim) return;
     const f = filas[x.canal];
     if (status === "PAGO") {
-        prepararComprovante(x.canal, () => ambiente.api("GET", `/api/pagamentos/${id}`)).catch(e => log("erro no comprovante", e));
         if (f?.pago?.pix === id) { f.pago.saindo = false; salvarFilas(); }
         Object.assign(x, { fim: status, fimEm: Date.now() });
     } else {
@@ -2182,26 +2171,6 @@ function sirene() {
         o.start(t); o.stop(t + 3);
         o.onended = () => ctx.close();
     } catch (e) { log("erro na sirene", e); }
-}
-
-/** pediram tela ou análise e ninguém atendeu: dois toques curtos, uma vez por pedido */
-const jaTocou = new Set<string>();
-function tocarParadas() {
-    if (!settings.store.somTela) return;
-    const limite = Date.now() - (settings.store.tempoAnaliseParada || 5) * 60_000;
-    const a = analises.find(x => (x.status ?? "pendente") === "pendente" && !x.entrouEm && x.pedidaEm < limite && x.pedidaEm > limite - 10 * 60_000
-        && (filas[x.channelId]?.resp ?? 0) < x.pedidaEm && !jaTocou.has(x.channelId + x.pedidaEm));
-    if (!a) return;
-    jaTocou.add(a.channelId + a.pedidaEm);
-    try {
-        const ctx = new AudioContext(), o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime;
-        o.frequency.value = 880;
-        o.connect(g); g.connect(ctx.destination);
-        g.gain.setValueAtTime(0, t);
-        for (const x of [0, .25]) { g.gain.setValueAtTime(.08, t + x); g.gain.setValueAtTime(0, t + x + .13); }
-        o.start(t); o.stop(t + .45);
-        o.onended = () => ctx.close();
-    } catch (e) { log("erro no som da tela", e); }
 }
 
 function alertaPagueAqui(canal: any) {
@@ -3626,7 +3595,6 @@ export default definePlugin({
         // a cada segundo: contagem do prazo e o "!" de fila sem resposta
         relogio = setInterval(seguro("relógio", () => {
             if (temTimerAtivo() || Object.keys(filas).length) agendarMarcacao();
-            tocarParadas();
             // avisos mudaram (prazo acabou, minutos passaram...)? redesenha o painel
             if (assinaturaAvisos(calcularAvisos()) !== sigAvisos || assinaturaAtivas() !== sigAtivas) desenharPainel();
         }), 1000);
