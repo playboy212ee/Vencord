@@ -1662,7 +1662,7 @@ async function mandarParaSite() {
     try {
         const lst = filasAtivas().map(x => {
             const f = filas[x.id], d = faseDesde[x.id]?.fase === x.fase ? faseDesde[x.id] : faseDesde[x.id] = { fase: x.fase, t: f?.timer?.inicio && x.fase === "pagar" ? f.timer.inicio : x.ultima };
-            return { id: x.id, canal: nomeCurto(x.canal.name), valor: valorDaFila(x.id, x.canal.name) ?? 0, fase: x.fase, desde: d.t, jog: f?.jog, ...orgDe(x.canal.guild_id) };
+            return { id: x.id, canal: nomeCurto(x.canal.name), valor: valorDaFila(x.id, x.canal.name) ?? 0, fase: x.fase, desde: d.t, ini: f?.ini, jog: f?.jog, ...orgDe(x.canal.guild_id) };
         });
         const sig = JSON.stringify(lst);
         if (sig !== sigVivo || Date.now() - ultimoVivo > 60_000) {
