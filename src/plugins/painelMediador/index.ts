@@ -1260,6 +1260,9 @@ function abrirMinhaCarteira() {
 
 interface Etiqueta { k: string; txt: string; cls: string; dica?: string; }
 
+const CURTAS: [string, string][] = [
+    ["DÚVIDA", "DUV"], ["RECRIAR", "REC"], ["ROUND", "RND"], ["REEMBOLSO", "REE"], ["ANÁLISE", "AN"], ["VENCEDOR", "VENC"], ["PAGAR EM ", ""], ["PAGANDO", "PAG…"], ["PAGO ✓", "✓"], ["PIX ", ""], ["⚠ GOLPE?", "⚠"]
+];
 function etiquetasDoCanal(id: string): Etiqueta[] {
     const out: Etiqueta[] = [];
     const a = analises.find(x => x.channelId === id);
@@ -1302,6 +1305,11 @@ function etiquetasDoCanal(id: string): Etiqueta[] {
         if (f.rv && s.tagRv) out.push({ k: "rv", txt: "RV", cls: "pm-tag-rv" });
         if (f.recriar && s.tagRecriar) out.push({ k: "recriar", txt: "RECRIAR", cls: "pm-tag-recriar" });
         if (f.round && s.tagRound) out.push({ k: "round", txt: "ROUND", cls: "pm-tag-round" });
+    }
+    // várias na mesma fila: palavras curtas, para o nome do canal caber
+    if (out.filter(t => t.k !== "alerta").length > 1) for (const t of out) {
+        const c = CURTAS.find(([longo]) => t.txt.startsWith(longo));
+        if (c) { t.dica = t.txt + (t.dica ? ` · ${t.dica}` : ""); t.txt = t.txt.replace(c[0], c[1]); }
     }
     return out;
 }
