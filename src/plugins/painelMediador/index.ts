@@ -1061,12 +1061,12 @@ const RECEBE_RE = /\brecebe[^\d\n]{0,12}(\d{1,3}(?:\.\d{3})*,\d{2})/i;
 /** valor da fila: o que o bot disse; senão o do nome do canal */
 const valorDaFila = (id: string, nome?: string) => filas[id]?.val ?? valorNumDoCanal(nome ?? filas[id]?.nome ?? "");
 
-/** "ORG FISH - SALA 0,15", "SALAS 15c" -> 0.15 */
+/** "ORG FISH - SALA 0,15", "SALAS 15c" -> 0.30: cada um dos 2 jogadores paga a sala */
 function salaNoNome(nome: string): number {
     const m = /salas?\D{0,6}(\d+(?:[.,]\d+)?)\s*(c)?/i.exec((nome ?? "").normalize("NFKC"));
     if (!m) return 0;
     const v = parseFloat(m[1].replace(",", "."));
-    return /[.,]/.test(m[1]) ? v : m[2] || v > 1 ? v / 100 : v;
+    return Math.round((/[.,]/.test(m[1]) ? v : m[2] || v > 1 ? v / 100 : v) * 200) / 100;
 }
 
 /** deu o comando de vitória: conta 1 partida (só uma vez por fila) */
