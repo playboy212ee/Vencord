@@ -378,6 +378,7 @@ interface Fila {
     jog?: string[];                                  // os 2 jogadores
     modo?: string;                                   // "1x1", "2x2"... (para a IA saber quais regras valem)
     gelo?: "infinito" | "normal";
+    linha?: string;                                  // "3v3 Mobile ( Full Ump e Xm8 )"
     val?: number;                                    // "Recebe: R$ 2,00" do bot
     pagos?: string[];                                // "pago fulano" que o bot confirmou com ✔ (bot que só manda imagem)
     ini?: number;                                    // o canal virou essa partida nessa hora (as mensagens de antes são de outra)
@@ -852,7 +853,7 @@ function lerCartao(m: any, f: Fila, canal: any): boolean {
     if (x) { f.val = parseFloat(x[1].replace(/\./g, "").replace(",", ".")); mudou = true; }
     if (!f.modo || !f.gelo) {
         const t = lerModo(textoDoBot(m));
-        if (!f.modo && t.modo) { f.modo = t.modo; mudou = true; }
+        if (!f.modo && t.modo) { f.modo = t.modo; f.linha = t.linha; mudou = true; }
         if (!f.gelo && t.gelo) { f.gelo = t.gelo; mudou = true; }
     }
     if (!f.jog) {
@@ -2986,11 +2987,11 @@ async function lerRegras(id: string): Promise<Regras> {
 
 /** 1x1 ou 2x2, gelo infinito ou normal: nome da fila, cartão do bot ou nome do canal onde ela está */
 function modoDaFila(canal: any, msgs: any[]): Modo {
-    const f = filas[canal.id], out: Modo = { modo: f?.modo, gelo: f?.gelo };
+    const f = filas[canal.id], out: Modo = { modo: f?.modo, gelo: f?.gelo, linha: f?.linha };
     const bots = msgs.filter(m => m.author?.bot && new Date(m.timestamp).getTime() >= (f?.ini ?? 0)).map(textoDoBot);
     for (const t of [canal.name, ...bots, (ChannelStore.getChannel(canal.parent_id) as any)?.name]) {
         const x = lerModo(t ?? "");
-        out.modo ??= x.modo; out.gelo ??= x.gelo;
+        out.modo ??= x.modo; out.gelo ??= x.gelo; out.linha ??= x.linha;
     }
     return out;
 }
@@ -3011,7 +3012,7 @@ async function perguntarIA(message: any): Promise<string> {
     const emojis: any[] = (EmojiStore.getGuildEmoji(canal.guild_id) ?? []).filter((e: any) => e.available !== false && (nitro || !e.animated));
     const r = await ambiente.api("POST", "/api/ia", {
         pergunta: semDados(textoComEncaminhadas(message)), quem: nomeDe(message.author.id, canal.guild_id),
-        tipo: [modo.modo, modo.gelo && `gelo ${modo.gelo}`, canal.name].filter(Boolean).join(", "),
+        tipo: [modo.linha ?? modo.modo, modo.gelo && `gelo ${modo.gelo}`, canal.name].filter(Boolean).join(", "),
         regras, emojis: emojis.map(e => e.name),
         conversa: msgs.filter(m => m.id !== message.id).slice(-15).map(m => ({
             quem: m.author?.id === eu ? "Mediador" : m.author?.bot ? "Bot" : nomeDe(m.author?.id, canal.guild_id) ?? "Jogador", texto: semDados(textoDoBot(m)).trim().slice(0, 400)

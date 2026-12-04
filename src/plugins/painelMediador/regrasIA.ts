@@ -10,7 +10,7 @@ export const TIPOS_REGRA: [TipoRegra, string][] = [
     ["normal", "Só 1x1 gelo normal"]
 ];
 
-export interface Modo { modo?: string; gelo?: "infinito" | "normal"; }
+export interface Modo { modo?: string; gelo?: "infinito" | "normal"; linha?: string; }
 
 /** "1x1", "2v2", "gelo infinito"... no nome da fila ou no cartão do bot */
 export function lerModo(texto: string): Modo {
@@ -18,7 +18,9 @@ export function lerModo(texto: string): Modo {
     const m = t.match(/(?<![\p{L}\p{N}])([1-4])\s?(?:x|v|vs)\s?\1(?![\p{L}\p{N}])/u)?.[1]
         ?? (/(?<![\p{L}\p{N}])x1(?![\p{L}\p{N}])/u.test(t) ? "1" : undefined);
     const inf = /gelos?[^\p{L}\p{N}]*inf/u.test(t), normal = /gelos?[^\p{L}\p{N}]*norma/u.test(t);
-    return { modo: m && `${m}x${m}`, gelo: inf === normal ? undefined : inf ? "infinito" : "normal" };
+    // a linha inteira do cartão diz mais: "3v3 Mobile ( Full Ump e Xm8 )"
+    const linha = m && texto.normalize("NFKC").split("\n").find(l => new RegExp(`(?<![\\p{L}\\p{N}])(${m}\\s?(x|v|vs)\\s?${m}|x1)(?![\\p{L}\\p{N}])`, "iu").test(l))?.trim().slice(0, 80);
+    return { modo: m && `${m}x${m}`, gelo: inf === normal ? undefined : inf ? "infinito" : "normal", linha };
 }
 
 /** 2x2 para cima: só as regras gerais. 1x1: as gerais e as do gelo da partida. Sem saber o tipo: todas, com o nome de cada uma */
