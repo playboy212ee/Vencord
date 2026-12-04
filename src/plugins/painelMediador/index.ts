@@ -212,7 +212,7 @@ const settings = definePluginSettings({
     },
     botaoIA: {
         type: OptionType.BOOLEAN,
-        description: "Mostrar botão 'Responder com IA' nas perguntas dos jogadores (marque os canais de regras: botão direito no canal)",
+        description: "Mostrar botão 'Responder com IA' nas mensagens dos jogadores (marque os canais de regras: botão direito no canal)",
         default: true
     },
     iaEnviaSozinha: {
@@ -3030,7 +3030,7 @@ async function perguntarIA(message: any): Promise<string> {
     const nitro = !!(UserStore.getCurrentUser() as any)?.premiumType;
     const emojis: any[] = (EmojiStore.getGuildEmoji(canal.guild_id) ?? []).filter((e: any) => e.available !== false && (nitro || !e.animated));
     const r = await ambiente.api("POST", "/api/ia", {
-        pergunta: semDados(textoComEncaminhadas(message)), quem: nomeDe(message.author.id, canal.guild_id),
+        pergunta: semDados(textoComEncaminhadas(message)) || "(o jogador mandou só uma imagem, sem texto)", quem: nomeDe(message.author.id, canal.guild_id),
         org: GuildStore.getGuild(canal.guild_id)?.name,
         tipo: [modo.linha ?? modo.modo, modo.gelo && `gelo ${modo.gelo}`, canal.name].filter(Boolean).join(", "),
         regras, emojis: emojis.map(e => e.name),
@@ -3082,16 +3082,24 @@ async function responderIA(message: any) {
     }
 }
 
+/** qualquer mensagem de jogador, em fila ou em servidor com regras marcadas */
+function podeIA(m: any): boolean {
+    if (!settings.store.botaoIA || !m || m.author?.bot || m.author?.id === minhaConta() || !textoComEncaminhadas(m) && !temImagem(m)) return false;
+    const canal: any = ChannelStore.getChannel(m.channel_id);
+    return !!canal?.guild_id && (ehFila(canal) || Object.keys(regrasIA).some(id => (ChannelStore.getChannel(id) as any)?.guild_id === canal.guild_id));
+}
+
 const menuMensagem: NavContextMenuPatchCallback = (children, { message }: any) => {
-    if (!settings.store.botaoIA || !message || message.author?.bot || message.author?.id === minhaConta() || !(ChannelStore.getChannel(message.channel_id) as any)?.guild_id || !textoComEncaminhadas(message)) return;
+    if (!podeIA(message)) return;
     children.push(React.createElement(Menu.MenuItem, { id: "pm-ia", label: "Responder com IA", action: () => responderIA(message) }));
 };
 
-function BotaoIA({ message }: { message: any; }) {
+/** solto = não é pergunta: o botão só aparece com o mouse em cima da mensagem, sem ocupar espaço */
+function BotaoIA({ message, solto }: { message: any; solto: boolean; }) {
     const { estado, texto, erro } = pedidosIA.get(message.id) ?? {};
     const bt = (rotulo: string, onClick: () => void) => React.createElement("button", { key: rotulo, className: "pm-vitoria pm-iabt", onClick, disabled: !!estado }, rotulo);
     const aviso = erro && React.createElement("span", { className: "pm-ia-erro" }, erro);
-    if (!texto || estado) return React.createElement("div", { className: "pm-ia-linha" },
+    if (!texto || estado) return React.createElement("div", { className: solto && !estado && !erro ? "pm-ia-solto" : "pm-ia-linha" },
         bt(estado === "pensando" ? "Pensando..." : estado === "enviando" ? "Enviando..." : estado === "ok" ? "✓ Respondido" : "✨ Responder com IA", () => responderIA(message)), aviso);
     return React.createElement("div", { className: "pm-ia" },
         React.createElement("div", null, Parser.parse(texto, true, { channelId: message.channel_id })),
@@ -3177,6 +3185,9 @@ const CSS = `
 .pm-iabt { color: #a78bfa; border-color: #a78bfa; }
 .pm-iabt:hover:not(:disabled) { background: #a78bfa22; }
 .pm-ia-linha { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.pm-ia-solto { position: absolute; right: 16px; bottom: 2px; z-index: 1; opacity: 0; }
+[id^="chat-messages-"]:hover .pm-ia-solto, .pm-ia-solto:focus-within { opacity: 1; }
+.pm-ia-solto .pm-iabt, .pm-ia-solto .pm-iabt:hover { background: #1e1f22 !important; }
 .pm-ia-erro { color: #f0b232; font-size: 12px; margin-top: 3px; }
 .pm-ia { max-width: 520px; margin-top: 4px; padding: 8px 10px; border: 1px solid #a78bfa66; border-radius: 8px; white-space: pre-wrap; font-size: 14px; line-height: 1.4; }
 .pm-qrbt { color: #00a8fc; border-color: #00a8fc; }
@@ -3386,8 +3397,7 @@ export default definePlugin({
             const m = props.message;
             if (props.isMessageSnapshot || !m) return null;
             const fila = ehFila(ChannelStore.getChannel(m.channel_id)), botoes: any[] = [];
-            const pergunta = fila && !m.author?.bot && m.author?.id !== minhaConta() && ehPergunta(textoComEncaminhadas(m));
-            const ia = settings.store.botaoIA && (pergunta || pedidosIA.has(m.id)) && React.createElement(BotaoIA, { key: "ia", message: m });
+            const ia = podeIA(m) && React.createElement(BotaoIA, { key: "ia", message: m, solto: !(fila && ehPergunta(textoComEncaminhadas(m))) });
             if (!fila) return ia || null;
             if (settings.store.botaoVitoria && !m.author?.bot && temImagem(m))
                 botoes.push(React.createElement(BotaoVitoria, { key: "v", message: m }));
