@@ -849,14 +849,16 @@ function confirmarPago(channelId: string, dito: string) {
     log(`#${canal.name}: Pix confirmado pelo ✔ do bot (${f.pagos.length}/2)`);
     salvarFilas(); agendarMarcacao();
 }
-/** fila recém-criada com esse tipo de bot: ninguém pagou ainda */
-function comecoAutoMed(m: any, f: Fila): boolean {
-    const nome = `${m.author?.username ?? ""} ${m.author?.globalName ?? m.author?.global_name ?? ""}`;
-    if (f.pix || f.pixOk || f.pagos || !/auto\s?med/i.test(nome)) return false;
-    const inicio = f.ini ?? Number(BigInt(m.channel_id) >> 22n) + 1420070400000;
-    if (Date.now() - inicio > 15 * 60_000) return false; // já estava rolando: não dá para saber
+/** fila que acabou de abrir ("fila・(Full Ump Xm8)-649"): ninguém pagou ainda */
+function abriuFila(canal: any) {
+    if (!canal?.guild_id || ignorado(canal.guild_id) || !/^[^\p{L}\p{N}]*fila(?![\p{L}\p{N}]).*\d+\D*$/iu.test(canal.name ?? "") || !ehFila(canal)) return;
+    const f: Fila = filas[canal.id] ??= { hist: {}, nome: canal.name };
+    if (f.pix || f.pixOk || f.pagos || f.v) return;
+    const inicio = f.ini ?? Number(BigInt(canal.id) >> 22n) + 1420070400000;
+    if (Date.now() - inicio > 15 * 60_000) return; // já estava rolando: não dá para saber
     f.pix = "0/2";
-    return true;
+    f.ultima ??= Date.now();
+    salvarFilas(); agendarMarcacao();
 }
 
 /** .v dado no celular ou em outro PC sem o plugin: conta quando a fila é aberta aqui (só lê o que o Discord já carregou) */
@@ -902,7 +904,8 @@ function processarFila(m: any) {
     if (agora > (f.ultima ?? 0)) f.ultima = agora;
 
     if (autor.bot && lerCartao(m, f, canal)) mudou = true;
-    if (autor.bot ? comecoAutoMed(m, f) : anotarPago(m)) mudou = true;
+    abriuFila(canal);
+    anotarPago(m);
     // aposta em que te marcaram (conta uma vez por partida)
     if (eu && canal && !f.marcado && autor.id !== eu && (m.mentions ?? []).some((u: any) => (u?.id ?? u) === eu)) {
         f.marcado = true;
@@ -1481,6 +1484,7 @@ function canalRenomeado(channelId: string, nomeNovo: string) {
         contarPartida(channelId);
         agendarConversa(channelId, 0);
         filas[channelId] = { hist: {}, nome: nomeNovo, ini: Date.now() };
+        abriuFila(ChannelStore.getChannel(channelId));
         salvarFilas(); agendarMarcacao();
     }
 }
@@ -3284,7 +3288,9 @@ export default definePlugin({
                 if (ehPagueAqui(c) && meMarcou(message, c?.guild_id) && SelectedChannelStore.getChannelId() !== c.id) alertaPagueAqui(c);
             })();
         }),
+        THREAD_CREATE: seguro("THREAD_CREATE", ({ channel }: any) => { if (carregado && channel?.id) abriuFila(ChannelStore.getChannel(channel.id) ?? channel); }),
         CHANNEL_CREATE: seguro("CHANNEL_CREATE", ({ channel }: any) => {
+            if (carregado && channel?.id) abriuFila(ChannelStore.getChannel(channel.id) ?? channel);
             if (channel?.guild_id && ehPagueAqui(channel)) setTimeout(() => alertaPagueAqui(ChannelStore.getChannel(channel.id) ?? channel), 500);
         }),
         MESSAGE_UPDATE: seguro("MESSAGE_UPDATE", ({ message }: any) => {
