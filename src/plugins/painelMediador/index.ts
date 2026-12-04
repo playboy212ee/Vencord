@@ -25,7 +25,7 @@ import { definePluginSettings } from "@api/Settings";
 import { checkForUpdates, update } from "@utils/updater";
 import { insertTextIntoChatInputBox, sendMessage } from "@utils/discord";
 import definePlugin, { IconComponent, OptionType, PluginNative } from "@utils/types";
-import { abrirCarteira, type Ambiente, CARTEIRA_CSS, confirmarPix, dinheiro, ErroApi, FINAIS, type FilaParaPagar, type Pagamento, pagarFilas, verPix } from "./carteiraJanela";
+import { abrirCarteira, type Ambiente, CARTEIRA_CSS, confirmarPix, dinheiro, ErroApi, FINAIS, type FilaParaPagar, motivoDoPix, type Pagamento, pagarFilas, verPix } from "./carteiraJanela";
 import { lerModo, type Modo, porEmojis, regraVale, semDados, semMencoes, TIPOS_REGRA, type TipoRegra } from "./regrasIA";
 import { diferencas, lerCobranca, lerRecebido, type Recebido } from "./recebidos";
 import { type Pedacos, Sincronia } from "./sincronia";
@@ -419,6 +419,7 @@ interface Fila {
     ini?: number;                                    // o canal virou essa partida nessa hora (as mensagens de antes são de outra)
     v?: { em: number; org: string; orgId: string; }; // você deu o comando de vitória: 1 partida
     pago?: { em: number; valor?: number; pix?: string; saindo?: boolean; timer?: boolean; conta?: string; };          // você marcou como pago
+    erroPix?: string;                                // por que o último Pix não saiu
     dev?: Record<string, "saindo" | "pago" | "falhou">; // Pix de reembolso desta fila ("enviando" = ainda sem resposta do servidor)
     ultima?: number;                                 // última mensagem no canal
     bug?: number;                                    // "bugou", "sala bugada"...
@@ -1253,6 +1254,7 @@ function limparFlag(channelId: string, k: string) {
     if (k === "round") delete f.round;
     if (k === "pix") delete f.pix;
     if (k === "dev") delete f.dev;
+    if (k === "erroPix") delete f.erroPix;
     if (k === "troco") f.trocoOculto = true;
     if (k === "alerta") f.resp = Date.now();
     if (k === "golpe") f.golpeOculto = true;
@@ -1327,6 +1329,7 @@ function marcarPago(channelId: string, valor?: number, pix?: string, saindo = fa
     if (f.pago) return false;
     const v = valor ?? valorNumDoCanal(canal?.name ?? f.nome ?? "");
     f.pago = { em: Date.now(), valor: v, pix, saindo };
+    delete f.erroPix;
     if (f.timer && !f.timer.parado) { f.timer.parado = Date.now(); f.pago.timer = true; }
     historico.pagos.push({ channelId, canal: canal?.name ?? f.nome ?? channelId, valor: v, em: f.pago.em, pix });
     log(`#${canal?.name}: marcado como pago${v ? ` (R$ ${reais(v)})` : ""}`);
@@ -1353,7 +1356,7 @@ const ENVIANDO = "enviando"; // confirmado, ainda sem resposta do servidor
 const minhaConta = () => UserStore.getCurrentUser()?.id ?? "";
 
 /** Pix da carteira que ainda não terminaram, ou que terminaram e você ainda não viu */
-interface PixCarteira { conta: string; canal: string; nome: string; jogador: string; valorCents: number; reembolso: boolean; inicio: number; fim?: string; fimEm?: number; }
+interface PixCarteira { conta: string; canal: string; nome: string; jogador: string; valorCents: number; reembolso: boolean; inicio: number; fim?: string; fimEm?: number; motivo?: string; }
 let pixCarteira: Record<string, PixCarteira> = {};
 const salvarPix = async () => carregado && DataStore.set(PIX_KEY, pixCarteira).catch(e => log("erro ao salvar Pix da carteira", e));
 
@@ -1390,7 +1393,7 @@ const ambiente: Ambiente = {
         setTimeout(() => UploadHandler.promptToUpload([arquivo], canal, DraftType.ChannelMessage), 500);
     },
     aoEnviar: (f, valor) => { if (marcarPago(f.canal, valor / 100, ENVIANDO, true)) { filas[f.canal].pago!.conta = minhaConta(); salvarFilas(); } },
-    aoFalhar: f => { if (filas[f.canal]?.pago?.pix === ENVIANDO) desfazerPago(f.canal); },
+    aoFalhar: (f, motivo) => { if (filas[f.canal]?.pago?.pix === ENVIANDO) { desfazerPago(f.canal); naoPagou(f.canal, motivo); } },
     aoAceitar: p => registrarPix(p),
     reembolsando(x, enviando) {
         const f = filas[x.canal] ??= { hist: {}, nome: x.nome };
@@ -1446,8 +1449,17 @@ async function recuperarEnvios() {
     }
 }
 
+/** a fila mostra que o Pix não saiu, e por quê, até você pagar de novo */
+function naoPagou(canal: string, motivo: string) {
+    const f = filas[canal];
+    if (!f) return;
+    f.erroPix = motivo;
+    showToast({ text: `${f.nome ?? "Fila"} não foi paga: ${motivo}`, variant: "critical" });
+    salvarFilas(); atualizar();
+}
+
 /** resultado final de um Pix: confirma ou desfaz o "pago" da fila, mesmo horas depois */
-function terminarPix(id: string, status: string) {
+function terminarPix(id: string, status: string, codigo?: string | null) {
     const x = pixCarteira[id];
     if (!x || x.fim) return;
     const f = filas[x.canal];
@@ -1459,7 +1471,8 @@ function terminarPix(id: string, status: string) {
         if (f?.pago?.pix === id) { f.pago.saindo = false; salvarFilas(); }
         Object.assign(x, { fim: status, fimEm: Date.now() });
     } else {
-        if (f?.pago?.pix === id) desfazerPago(x.canal);
+        x.motivo = status === "DEVOLVIDO" ? `devolvido por quem recebeu${codigo ? ` (${motivoDoPix(codigo)})` : ""}` : motivoDoPix(codigo);
+        if (f?.pago?.pix === id) { desfazerPago(x.canal); naoPagou(x.canal, x.motivo); }
         historico.pagos = historico.pagos.filter(p => p.pix !== id);
         salvarHistorico();
         Object.assign(x, { fim: status, fimEm: Date.now() });
@@ -1485,7 +1498,7 @@ async function conferirPix() {
             if (!novo && Date.now() - (ultimaConsulta[id] ?? 0) < 30_000) continue;
             ultimaConsulta[id] = Date.now();
             const p: Pagamento | null = await (novo ? ambiente.api("POST", `/api/pagamentos/${id}/atualizar`, {}) : ambiente.api("GET", `/api/pagamentos/${id}`)).catch(() => null);
-            if (p && FINAIS.includes(p.status)) terminarPix(id, p.status);
+            if (p && FINAIS.includes(p.status)) terminarPix(id, p.status, p.motivo);
         }
     } finally { conferindoPix = false; }
 }
@@ -1559,6 +1572,7 @@ function etiquetasDoCanal(id: string): Etiqueta[] {
             k: "troco", cls: "pm-tag-troco", txt: difs.map(x => `${x.dif > 0 ? "+" : "−"}${reais(Math.abs(x.dif) / 100)}`).join(" "),
             dica: difs.map(x => `${x.nome} pagou ${dinheiro(x.pagou)}, era ${dinheiro(f.cobrar!.c)}`).join(" · ")
         });
+        if (f.erroPix && !f.pago) out.push({ k: "erroPix", txt: "NÃO PAGOU", cls: "pm-tag-reembolso", dica: `O Pix não saiu: ${f.erroPix}` });
         if (f.dev) {
             const l = Object.values(f.dev), saindo = l.includes("saindo"), pagos = l.filter(x => x === "pago").length, falhou = l.includes("falhou");
             out.push({
@@ -2098,7 +2112,7 @@ function calcularAvisos(): Aviso[] {
         out.push({
             id: `pix:${id}`, tipo: "pix", channelId: x.canal, guildId: (ChannelStore.getChannel(x.canal) as any)?.guild_id, desde: x.fimEm ?? x.inicio,
             titulo: `${dinheiro(x.valorCents)} · ${x.jogador}`,
-            texto: x.fim === "DEVOLVIDO" ? "Devolvido: o valor voltou" : "Não saiu: o valor voltou, pague de novo"
+            texto: `${x.motivo ? `Não pagou: ${x.motivo}` : "Não pagou"}. O valor voltou para a carteira`
         });
     }
 
@@ -2140,7 +2154,7 @@ function caixasAvisos(avisos: Aviso[]): HTMLElement[] {
             const nome = el("div", "pm-av-nome", a.titulo);
             nome.onclick = () => irPara(a.guildId, a.channelId);
             nome.title = `#${a.nomeCompleto ?? a.titulo}${a.servidor ? ` · ${a.servidor}` : ""}`;
-            txt.append(nome, el("div", "pm-av-sub", a.servidor ? `${a.servidor} · ${a.texto}` : a.texto));
+            txt.append(nome, el("div", a.tipo === "pix" ? "pm-av-sub pm-av-quebra" : "pm-av-sub", a.servidor ? `${a.servidor} · ${a.texto}` : a.texto));
             const bts = el("div", "pm-av-bts");
             const abrir = el("button", "pm-av-ir", "⇥");
             abrir.title = "Ir para o canal";
@@ -3368,6 +3382,7 @@ const CSS = `
 .pm-av-txt { flex: 1; min-width: 0; }
 .pm-av-nome { font-weight: 800; font-size: 13px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pm-av-nome:hover { text-decoration: underline; }
+.pm-av-sub.pm-av-quebra { white-space: normal; }
 .pm-av-sub { font-size: 10px; color: #80848e; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pm-av-bts { display: flex; gap: 4px; flex-shrink: 0; }
 .pm-av-bts button { background: transparent; color: #dbdee1; border: 1px solid #3f4147; border-radius: 7px; padding: 3px 7px;

@@ -23,7 +23,7 @@ export interface Ambiente {
     abrirServidor(): void;                                  // fecha as janelas e vai para o canal de conectar
     mandarComprovante?(arquivo: File, canal: string | null): void;
     aoEnviar?(fila: Fila, valorCents: number): void;        // confirmou: a janela fecha e o canal mostra PAGANDO
-    aoFalhar?(fila: Fila): void;                            // não foi enviado: o canal volta ao normal
+    aoFalhar?(fila: Fila, motivo: string): void;                            // não foi enviado: o canal volta ao normal
     aoAceitar?(p: Pagamento): void;                         // Pix aceito pela carteira (pode ainda estar saindo)
     reembolsando?(fila: Fila, enviando: boolean): void;     // pedido de reembolso começou / teve resposta
     valorFila?(fila: Fila): number;                         // centavos; 0 = não sabe
@@ -50,6 +50,16 @@ const MOTIVOS: Record<string, string> = {
     INSUFFICIENT_AVAILABLE_BALANCE: "falta saldo na conta que paga; avise o administrador", RECIPIENT_DOCUMENT_REQUIRED: "o banco pediu o CPF do dono da chave",
     SCOPE_REQUIRED: "a conta que paga está sem permissão; avise o administrador"
 };
+
+/** por que o Pix não saiu, em português. Código novo do banco aparece junto, para dar para perguntar */
+export function motivoDoPix(codigo?: string | null): string {
+    if (!codigo) return "o banco recusou e não disse o motivo";
+    const achado = MOTIVOS[codigo] ?? ([
+        [/key|chave/i, "problema na chave Pix"], [/balance|funds/i, "falta saldo na conta que paga; avise o administrador"], [/limit/i, "passou do limite do banco"],
+        [/document|cpf|tax_?id/i, "CPF ou CNPJ não confere"], [/timeout|unavailable|offline/i, "o banco está fora do ar"], [/account/i, "problema na conta de quem recebe"]
+    ] as const).find(([re]) => re.test(codigo))?.[1];
+    return achado ? MOTIVOS[codigo] ? achado : `${achado} (${codigo})` : `o banco recusou (${codigo})`;
+}
 
 export const dinheiro = (c: number) => `${c < 0 ? "−" : ""}R$ ${(Math.abs(c) / 100).toFixed(2).replace(".", ",").replace(/\B(?=(\d{3})+(?!\d))/g, ".")}`;
 const quando = (t: string) => new Date(t).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
@@ -170,7 +180,7 @@ async function enviarPix(amb: Ambiente, tipo: "PAGAR" | "REEMBOLSO", fila: Fila 
     try {
         const r: Pagamento[] = await amb.api("POST", tipo === "PAGAR" ? "/api/pix" : "/api/reembolso",
             tipo === "PAGAR" ? { fila, item: itens[0], forcar } : { fila, itens, forcar });
-        if (r.every(naoSaiu) && naFila) amb.aoFalhar?.(naFila);
+        if (r.every(naoSaiu) && naFila) amb.aoFalhar?.(naFila, motivoDoPix(r[0]?.motivo));
         r.filter(p => !naoSaiu(p)).forEach(p => amb.aoAceitar?.(p));
         const antigo = r.some(p => p.repetido);
         return antigo || r.some(naoSaiu) ? { ps: r, aviso: antigo ? `Este Pix já tinha sido pedido em ${quando(r[0].criado)}. Não foi enviado de novo.` : "" } : {};
@@ -179,7 +189,7 @@ async function enviarPix(amb: Ambiente, tipo: "PAGAR" | "REEMBOLSO", fila: Fila 
         // sem resposta: o Pix pode ter saído. O canal continua em PAGANDO até o painel confirmar com o servidor
         if (naFila && (!(e instanceof ErroApi) || e.code === "SEM_RESPOSTA")) return {};
         // "já paga": também quem decide é a conferência com o servidor
-        if (naFila && (e as ErroApi).code !== "FILA_JA_PAGA") amb.aoFalhar?.(naFila);
+        if (naFila && (e as ErroApi).code !== "FILA_JA_PAGA") amb.aoFalhar?.(naFila, msgErro(e));
         return { erro: e instanceof ErroApi ? e : new ErroApi("ERRO", msgErro(e)) };
     } finally { if (!naFila && fila) amb.reembolsando?.(fila, false); }
 }
@@ -337,7 +347,7 @@ async function enviarVarios(amb: Ambiente, lista: { fila: Fila; item: Destino; }
         for (let x = pendentes.shift(); x; x = pendentes.shift()) {
             const r = await enviarPix(amb, "PAGAR", x.fila, [x.item], false);
             if (r.erro) ruins.push({ ...x, texto: r.erro.message, forcar: podeForcar(r.erro) });
-            else if (r.ps) ruins.push({ ...x, texto: r.aviso || `Não saiu: ${MOTIVOS[r.ps[0].motivo ?? ""] ?? r.ps[0].motivo ?? "o banco recusou"}`, forcar: false });
+            else if (r.ps) ruins.push({ ...x, texto: r.aviso || `Não saiu: ${motivoDoPix(r.ps[0].motivo)}`, forcar: false });
         }
     };
     await Promise.all([trabalhar(), trabalhar(), trabalhar()]);
@@ -376,7 +386,7 @@ function linhaPix(amb: Ambiente, p: Pagamento, aberto = false, recarregar?: () =
         el("b", "pmc-num", dinheiro(p.valor_cents)),
         el("span", `pmc-st pmc-st-${andamento ? "and" : p.status.toLowerCase()}`, STATUS[p.status] ?? p.status));
     const dentro = el("div", "pmc-pix-mais", el("div", "pmc-sub", `${p.chave_tipo} ${p.chave}`),
-        p.motivo && el("div", "pmc-sub", `Motivo: ${MOTIVOS[p.motivo] ?? p.motivo}`), p.e2e && el("div", "pmc-sub", `Código do Pix: ${p.e2e}`));
+        p.motivo && el("div", "pmc-sub", `Motivo: ${motivoDoPix(p.motivo)}`), p.e2e && el("div", "pmc-sub", `Código do Pix: ${p.e2e}`));
     if (p.status === "FALHOU" || p.status === "CANCELADO") dentro.append(el("div", "pmc-sub", "O valor e a taxa voltaram para a carteira."));
     if (p.status === "PAGO") {
         const img = el("img", "pmc-compr");
