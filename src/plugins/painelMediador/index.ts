@@ -3059,10 +3059,7 @@ function botaoRapidasNaBarra() {
             c.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); abrirMinhaCarteira(); };
             barra.prepend(c);
         }
-        // só em fila: cobrar a nova sala
-        const sala = barra.querySelector(".pm-sala-bt"), aberto: any = ChannelStore.getChannel(SelectedChannelStore.getChannelId());
-        if (!aberto?.guild_id || !ehFila(aberto)) sala?.remove();
-        else if (!sala) {
+        if (!barra.querySelector(".pm-sala-bt")) {
             const q = el("button", "pm-rap-bt pm-sala-bt");
             q.type = "button";
             q.title = "Cobrar nova sala (botão direito: mudar valor e chave)";
@@ -3071,7 +3068,7 @@ function botaoRapidasNaBarra() {
             const abrir = (ev: Event, mudar: boolean) => {
                 ev.preventDefault(); ev.stopPropagation();
                 const canal: any = ChannelStore.getChannel(SelectedChannelStore.getChannelId());
-                if (canal?.guild_id) clicarSala(canal, mudar);
+                if (canal) clicarSala(canal, mudar);
             };
             q.onclick = ev => abrir(ev, false);
             q.oncontextmenu = ev => abrir(ev, true);
@@ -3134,12 +3131,12 @@ const salvarNovaSala = () => DataStore.set(SALA_KEY, novaSala).catch(e => log("e
 
 /** primeira vez em cada org: pede valor e chave. Depois é um clique: QR, valor e chave ficam prontos para enviar */
 async function cobrarSala(canal: any, mudar = false) {
-    const c = novaSala[canal.guild_id];
+    const org = canal.guild_id ?? "dm", c = novaSala[org]; // conversa privada tem o próprio preço
     if (!c || mudar) {
         // sugere a chave usada em outra org; o valor muda de uma para outra
         const outra = Object.values(novaSala)[0];
-        configurarSala(GuildStore.getGuild(canal.guild_id)?.name ?? "", c ?? (outra && { ...outra, cents: 0 }), t => extrairChave(t)?.valor, x => {
-            novaSala[canal.guild_id] = x;
+        configurarSala(GuildStore.getGuild(canal.guild_id)?.name ?? "Conversa privada", c ?? (outra && { ...outra, cents: 0 }), t => extrairChave(t)?.valor, x => {
+            novaSala[org] = x;
             salvarNovaSala();
             if (mudar) showToast({ text: "Valor e chave da nova sala salvos", variant: "success" }); else cobrarSala(canal).catch(e => log("erro ao cobrar sala", e));
         });
