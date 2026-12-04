@@ -349,6 +349,7 @@ interface Fila {
     rvPor?: string;                                  // quem pediu o RV que vale
     marcado?: boolean;                               // te marcaram nessa aposta
     jog?: string[];                                  // os 2 jogadores
+    val?: number;                                    // "Recebe: R$ 2,00" do bot
     ini?: number;                                    // o canal virou essa partida nessa hora (as mensagens de antes são de outra)
     v?: { em: number; org: string; orgId: string; }; // você deu o comando de vitória: 1 partida
     pago?: { em: number; valor?: number; pix?: string; saindo?: boolean; timer?: boolean; conta?: string; };          // você marcou como pago
@@ -825,11 +826,15 @@ function processarFila(m: any) {
     let mudou = false;
     if (agora > (f.ultima ?? 0)) f.ultima = agora;
 
+    if (autor.bot && !f.val) {
+        const x = RECEBE_RE.exec(textoDaMensagem(m, false));
+        if (x) { f.val = parseFloat(x[1].replace(/\./g, "").replace(",", ".")); mudou = true; }
+    }
     // aposta em que te marcaram (conta uma vez por partida)
     if (eu && canal && !f.marcado && autor.id !== eu && (m.mentions ?? []).some((u: any) => (u?.id ?? u) === eu)) {
         f.marcado = true;
         mudou = true;
-        historico.marcadas.push({ channelId: canal.id, canal: canal.name, valor: valorNumDoCanal(canal.name), em: agora, ...orgDe(canal.guild_id) });
+        historico.marcadas.push({ channelId: canal.id, canal: canal.name, valor: valorDaFila(canal.id, canal.name), em: agora, ...orgDe(canal.guild_id) });
         salvarHistorico();
     }
 
@@ -1051,12 +1056,17 @@ function salvarHistorico() {
     DataStore.set(HIST_KEY, historico).catch(e => log("erro ao salvar histórico", e));
 }
 
+// quanto o vencedor recebe, do jeito que o bot escreve
+const RECEBE_RE = /\brecebe[^\d\n]{0,12}(\d{1,3}(?:\.\d{3})*,\d{2})/i;
+/** valor da fila: o que o bot disse; senão o do nome do canal */
+const valorDaFila = (id: string, nome?: string) => filas[id]?.val ?? valorNumDoCanal(nome ?? filas[id]?.nome ?? "");
+
 /** deu o comando de vitória: conta 1 partida (só uma vez por fila) */
 function contarPartida(channelId: string) {
     const f = filas[channelId];
     if (!f?.v || historico.partidas.some(p => p.channelId === channelId && p.v === f.v!.em)) return;
     const { em, org, orgId } = f.v;
-    historico.partidas.push({ channelId, canal: f.nome ?? "", valor: valorNumDoCanal(f.nome ?? ""), v: em, em: Date.now(), org, orgId, jog: f.jog });
+    historico.partidas.push({ channelId, canal: f.nome ?? "", valor: valorDaFila(channelId), v: em, em: Date.now(), org, orgId, jog: f.jog });
     agendarConversa(channelId, 5000);
     log(`#${f.nome}: partida contada`);
     salvarHistorico();
@@ -1644,7 +1654,7 @@ async function mandarParaSite() {
     try {
         const lst = filasAtivas().map(x => {
             const f = filas[x.id], d = faseDesde[x.id]?.fase === x.fase ? faseDesde[x.id] : faseDesde[x.id] = { fase: x.fase, t: f?.timer?.inicio && x.fase === "pagar" ? f.timer.inicio : x.ultima };
-            return { id: x.id, canal: nomeCurto(x.canal.name), valor: valorNumDoCanal(x.canal.name) ?? 0, fase: x.fase, desde: d.t, jog: f?.jog, ...orgDe(x.canal.guild_id) };
+            return { id: x.id, canal: nomeCurto(x.canal.name), valor: valorDaFila(x.id, x.canal.name) ?? 0, fase: x.fase, desde: d.t, jog: f?.jog, ...orgDe(x.canal.guild_id) };
         });
         const sig = JSON.stringify(lst);
         if (sig !== sigVivo || Date.now() - ultimoVivo > 60_000) {
@@ -2111,7 +2121,8 @@ function filasNaoVistas() {
     const lst: typeof naoVistas.lst = [];
     for (const g of Object.keys(GuildStore.getGuilds())) {
         if (ignorado(g)) continue;
-        for (const { channel: c } of GuildChannelStore.getSelectableChannels(g) ?? []) {
+        // canais e tópicos abertos (em muitos servidores, cada fila é um tópico)
+        for (const c of [...(GuildChannelStore.getSelectableChannels(g) ?? []).map(x => x.channel), ...(ChannelStore.getAllThreadsForGuild(g) ?? [])]) {
             const nome = (c.name ?? "").toLowerCase();
             if (!FILA_NOME_RE.test(nome) && !SO_VALOR_RE.test(nome) || !nomeDeFila(nome) || canalNaoFila(c)) continue;
             const msg = ReadStateStore.lastMessageId(c.id) ?? c.lastMessageId;
@@ -2152,7 +2163,7 @@ function caixaAtivas(): HTMLElement {
     const caixa = el("div", `pm-caixa pm-ativas${st.ativasLista ? "" : " pm-min"}`);
     const topo = el("div", "pm-topo");
     topo.title = st.ativasLista ? "Esconder a lista" : "Ver a lista";
-    const total = lst.reduce((t, x) => t + (valorNumDoCanal(x.canal.name) ?? 0), 0);
+    const total = lst.reduce((t, x) => t + (valorDaFila(x.id, x.canal.name) ?? 0), 0);
     const dir = el("span", "pm-dir");
     if (lst.some(x => x.fase === "pagar" && !filas[x.id]?.pago)) dir.append(botaoPagarFilas());
     if (total) {
@@ -2207,7 +2218,7 @@ function filasParaPagar(): FilaParaPagar[] {
         if (ganhou.length && !opcoes.some(o => o.ganhou)) avisos.push("Quem ganhou ainda não mandou a chave");
         if (f.golpe?.length && !f.golpeOculto) avisos.push("Tem jogador marcado como golpe");
         if (f.reembolso) avisos.push("Pediram reembolso");
-        return { fila: { canal: id, nome: canal.name }, valorCents: Math.round((valorNumDoCanal(canal.name) ?? 0) * 100), opcoes, escolhido: opcoes.findIndex(o => o.ganhou), avisos };
+        return { fila: { canal: id, nome: canal.name }, valorCents: Math.round((valorDaFila(id, canal.name) ?? 0) * 100), opcoes, escolhido: opcoes.findIndex(o => o.ganhou), avisos };
     });
 }
 function botaoPagarFilas(): HTMLElement {
