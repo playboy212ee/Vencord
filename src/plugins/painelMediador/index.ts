@@ -1034,7 +1034,7 @@ function limparFlag(channelId: string, k: string) {
 
 /* ================= pago + histórico (resumo do dia) ================= */
 interface Pago { channelId: string; canal: string; valor?: number; em: number; pix?: string; }
-interface Partida { channelId: string; canal: string; valor?: number; v: number; em: number; org: string; orgId: string; jog?: string[]; }
+interface Partida { channelId: string; canal: string; valor?: number; v: number; em: number; org: string; orgId: string; jog?: string[]; g?: number; } // g = ganho por fila que estava no nome do servidor
 interface Marcada { channelId: string; canal: string; valor?: number; em: number; org: string; orgId: string; }       // aposta em que te marcaram
 interface TicketFeito { channelId: string; canal: string; motivo?: string; em: number; fim?: number; org: string; orgId: string; } // fim = ticket fechado
 interface Decisao { canal: string; status: Status; em: number; }
@@ -1061,12 +1061,20 @@ const RECEBE_RE = /\brecebe[^\d\n]{0,12}(\d{1,3}(?:\.\d{3})*,\d{2})/i;
 /** valor da fila: o que o bot disse; senão o do nome do canal */
 const valorDaFila = (id: string, nome?: string) => filas[id]?.val ?? valorNumDoCanal(nome ?? filas[id]?.nome ?? "");
 
+/** "ORG FISH - SALA 0,15", "SALAS 15c" -> 0.15 */
+function salaNoNome(nome: string): number {
+    const m = /salas?\D{0,6}(\d+(?:[.,]\d+)?)\s*(c)?/i.exec((nome ?? "").normalize("NFKC"));
+    if (!m) return 0;
+    const v = parseFloat(m[1].replace(",", "."));
+    return /[.,]/.test(m[1]) ? v : m[2] || v > 1 ? v / 100 : v;
+}
+
 /** deu o comando de vitória: conta 1 partida (só uma vez por fila) */
 function contarPartida(channelId: string) {
     const f = filas[channelId];
     if (!f?.v || historico.partidas.some(p => p.channelId === channelId && p.v === f.v!.em)) return;
     const { em, org, orgId } = f.v;
-    historico.partidas.push({ channelId, canal: f.nome ?? "", valor: valorDaFila(channelId), v: em, em: Date.now(), org, orgId, jog: f.jog });
+    historico.partidas.push({ channelId, canal: f.nome ?? "", valor: valorDaFila(channelId), v: em, em: Date.now(), org, orgId, jog: f.jog, g: salaNoNome(org) || undefined });
     agendarConversa(channelId, 5000);
     log(`#${f.nome}: partida contada`);
     salvarHistorico();
@@ -1889,9 +1897,9 @@ let popupResumo: HTMLDivElement | null = null;
 function fecharResumo() { popupResumo?.remove(); popupResumo = null; }
 
 /** quanto você ganha por fila nesse servidor: "30c", "0,40" ou "10%" */
-function salaDe(orgId: string, valor: number | undefined): number {
+function salaDe(orgId: string, valor: number | undefined, auto = 0): number {
     const t = (salas[orgId] ?? settings.store.taxaFila ?? "").trim();
-    if (!t) return 0;
+    if (!t) return auto;
     if (t.endsWith("%")) return valor ? Math.round(valor * (parseFloat(t.replace(",", ".")) || 0)) / 100 : 0;
     const cent = /^(\d+)\s*c/i.exec(t)?.[1];
     return cent ? +cent / 100 : lerValor(t) ?? 0;
@@ -1902,7 +1910,7 @@ function dadosResumo() {
     const hoje = historico.partidas.filter(p => p.v >= ini.getTime()).sort((a, b) => a.v - b.v);
     const orgs = [...new Set(hoje.map(p => p.orgId))].map(id => {
         const lst = hoje.filter(p => p.orgId === id);
-        return { id, nome: lst.at(-1)!.org, lst, total: lst.reduce((t, p) => t + (p.valor ?? 0), 0), sala: lst.reduce((t, p) => t + salaDe(id, p.valor), 0) };
+        return { id, nome: lst.at(-1)!.org, lst, total: lst.reduce((t, p) => t + (p.valor ?? 0), 0), sala: lst.reduce((t, p) => t + salaDe(id, p.valor, p.g ?? salaNoNome(p.org)), 0) };
     }).sort((a, b) => b.lst.length - a.lst.length);
     const pagos = historico.pagos.filter(p => p.em >= ini.getTime());
     const faltam = Object.entries(filas)
@@ -1969,7 +1977,7 @@ function abrirResumo() {
     for (const o of d.orgs) {
         const cab = el("div", "pm-res-org");
         const sala = el("input", "pm-res-sala") as HTMLInputElement;
-        sala.placeholder = settings.store.taxaFila?.trim() || "por fila";
+        sala.placeholder = settings.store.taxaFila?.trim() || (salaNoNome(o.nome) ? reais(salaNoNome(o.nome)) : "por fila");
         sala.title = `Quanto você ganha por fila em ${o.nome}: 30c, 0,40, 1 ou 10%`;
         sala.setAttribute("aria-label", sala.title);
         sala.value = salas[o.id] ?? "";
