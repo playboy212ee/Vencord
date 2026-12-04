@@ -124,10 +124,15 @@ $leitor = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
 $dados = [System.IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream((New-Object IO.MemoryStream(, [IO.File]::ReadAllBytes($args[0]))))
 $img = Esperar ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($dados)) ([Windows.Graphics.Imaging.BitmapDecoder])
 # tamanho normal e pela metade: número muito grande só é lido na imagem menor
-foreach ($parte in 1, 2) {
+# print do jogo: letra fina e estreita, só é lida com a imagem esticada
+$print = $args[1] -eq 'print'
+if ($print -and $img.PixelWidth -lt 900) { exit } # pequeno demais: um número errado muda o resultado
+foreach ($parte in $(if ($print) { 3 } else { 1, 2 })) {
     $t = New-Object Windows.Graphics.Imaging.BitmapTransform
-    $t.ScaledWidth = [uint32]($img.PixelWidth / $parte); $t.ScaledHeight = [uint32]($img.PixelHeight / $parte)
-    $t.InterpolationMode = [Windows.Graphics.Imaging.BitmapInterpolationMode]::Fant
+    $kx = if ($print) { [Math]::Min(2.6, 7000 / $img.PixelWidth) } else { 1 / $parte }
+    $ky = if ($print) { $kx / 1.3 } else { $kx }
+    $t.ScaledWidth = [uint32]($img.PixelWidth * $kx); $t.ScaledHeight = [uint32]($img.PixelHeight * $ky)
+    $t.InterpolationMode = if ($print) { [Windows.Graphics.Imaging.BitmapInterpolationMode]::Cubic } else { [Windows.Graphics.Imaging.BitmapInterpolationMode]::Fant }
     $mapa = Esperar ($img.GetSoftwareBitmapAsync([Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8, [Windows.Graphics.Imaging.BitmapAlphaMode]::Premultiplied, $t, [Windows.Graphics.Imaging.ExifOrientationMode]::IgnoreExifOrientation, [Windows.Graphics.Imaging.ColorManagementMode]::DoNotColorManage)) ([Windows.Graphics.Imaging.SoftwareBitmap])
     (Esperar ($leitor.RecognizeAsync($mapa)) ([Windows.Media.Ocr.OcrResult])).Lines | ForEach-Object { $c = (@($_.Words | ForEach-Object { $_ })[0]).BoundingRect; "{0}$([char]9){1}$([char]9){2}$([char]9){3}" -f $parte, [int]$c.X, [int]$c.Y, $_.Text }
 }
@@ -145,11 +150,11 @@ async function baixarImagem(url: string): Promise<Buffer | null> {
 /** texto da imagem, linha por linha */
 export const lerImagem = async (_: IpcMainInvokeEvent, endereco: string): Promise<string> => (await ler(endereco)).map(l => l[3]).join("\n");
 
-/** cada pedaço de texto com a posição, na imagem em tamanho normal */
-export const lerLinhas = async (_: IpcMainInvokeEvent, endereco: string) => (await ler(endereco)).filter(l => l[0] === "1").map(l => ({ x: Number(l[1]), y: Number(l[2]), t: l[3] }));
+/** print do jogo: cada pedaço de texto com a posição */
+export const lerLinhas = async (_: IpcMainInvokeEvent, endereco: string) => (await ler(endereco, "print")).map(l => ({ x: Number(l[1]) / 1.3, y: Number(l[2]), t: l[3] }));
 
 /** só imagem guardada no próprio Discord; uma por vez */
-async function ler(endereco: string): Promise<string[][]> {
+async function ler(endereco: string, modo = "pix"): Promise<string[][]> {
     if (process.platform !== "win32") return [];
     let u: URL;
     try { u = new URL(endereco); } catch { return []; }
@@ -166,7 +171,7 @@ async function ler(endereco: string): Promise<string[][]> {
         await writeFile(arq, dados);
         try {
             const saida = await new Promise<string>(ok => execFile(join(process.env.SystemRoot ?? "C:\\Windows", "System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
-                ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, arq], { windowsHide: true, timeout: 15_000, encoding: "utf8" }, (e, s) => ok(e ? "" : s)));
+                ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, arq, modo], { windowsHide: true, timeout: 15_000, encoding: "utf8" }, (e, s) => ok(e ? "" : s)));
             return saida.split(/\r?\n/).map(l => l.split("\t")).filter(l => l.length === 4);
         } finally { await unlink(arq).catch(() => { }); }
     };

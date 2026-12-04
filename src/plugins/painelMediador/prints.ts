@@ -8,26 +8,27 @@ export interface Laudo { tipo: "vitoria" | "derrota" | "antigo" | "conferir"; ga
 
 const MIN = 60_000;
 
+const DATA = /(?<!\d)([0-3]\d)[/1]([01]\d)[/1](20\d\d)(?!\d)/;                 // a barra às vezes é lida como 1
+const HORA = /^\D{0,2}([01]\d|2[0-3])\D?([0-5]\d)\D{0,2}$/;                    // e os dois-pontos às vezes somem
+const RESULTADO = /^\W*(?:[Q0O]\W+)?(V[IÍ1]T[OÓÔ0]R[IÍ1]A|V[I1)]CT[O0]R(?:Y|IA)|DERROTA|[DO]EFEAT)\W*$/i; // o troféu às vezes vira Q
+
 /** última partida do histórico; null = não é print do histórico, ou não deu para ler com certeza */
 export function ultimaPartida(l: Linha[]): { ganhou: boolean; fim: number; hora: string; dia: string; } | null {
-    const horas = l.filter(x => /^\D{0,2}([01]\d|2[0-3]):[0-5]\d\D{0,2}$/.test(x.t));
-    const partidas = l.flatMap(d => {
-        const m = /(\d\d)\/(\d\d)\/(20\d\d)/.exec(d.t);
-        if (!m) return [];
-        // a hora fica logo embaixo da data; o resultado, na mesma altura, à esquerda
-        const h = horas.filter(x => Math.abs(x.x - d.x) < 120 && x.y > d.y && x.y - d.y < 70).sort((a, b) => a.y - b.y)[0];
-        const r = l.filter(x => x.x < d.x && Math.abs(x.y - d.y) < 35 && /^\W*(V[IÍ1]T[OÓ0]R[IÍ1]A|DERROTA)\W*$/i.test(x.t)).sort((a, b) => Math.abs(a.y - d.y) - Math.abs(b.y - d.y))[0];
-        if (!h) return [];
-        const hora = /\d\d:\d\d/.exec(h.t)![0], [hh, mm] = hora.split(":").map(Number);
-        return [{ ganhou: r && /^\W*V/i.test(r.t), fim: new Date(+m[3], +m[2] - 1, +m[1], hh, mm).getTime(), hora, dia: `${m[1]}/${m[2]}`, y: d.y }];
-    });
-    const u = partidas.sort((a, b) => b.fim - a.fim)[0];
-    // a primeira linha fica colada no título da tabela: se o leitor pulou ela, não dá para julgar pela seguinte
-    const ys = partidas.map(x => x.y).sort((a, b) => a - b), altura = Math.min(...ys.slice(1).map((y, i) => y - ys[i]).filter(d => d > 20));
-    const titulo = l.find(x => /^(RESULTADO|TEMPO|MODO|ABATE)$/i.test(x.t.trim()));
-    if (!u || !titulo || !isFinite(altura) || u.y !== ys[0] || u.y - titulo.y > altura * 1.15) return null;
-    // sem o resultado da linha certa, melhor não dizer nada
-    return u.ganhou !== undefined ? u as any : null;
+    const datas = l.filter(x => DATA.test(x.t)).sort((a, b) => a.y - b.y), [d] = datas;
+    const titulo = l.find(x => /^(RESULTADO|TEMPO|MODO|ABATE|RESULT|TIME|MODE|ELIMINATIONS|TIEMPO)$/i.test(x.t.trim()));
+    if (!d || !titulo) return null;
+    const horas = l.filter(x => x.y > titulo.y && Math.abs(x.x - d.x) < 150 && HORA.test(x.t)), resultados = l.filter(x => x.y > titulo.y + 5 && x.x < d.x && RESULTADO.test(x.t));
+    // altura de uma linha: o menor espaço entre duas datas, duas horas ou dois resultados
+    const altura = Math.min(...[datas, horas, resultados].flatMap(c => { const ys = c.map(x => x.y).sort((a, b) => a - b); return ys.slice(1).map((y, i) => y - ys[i]); }).filter(x => x > 20));
+    if (!isFinite(altura)) return null;
+    // a partida mais nova é a primeira linha, colada no título. Se o leitor pulou ela, não dá para julgar pela seguinte
+    if (d.y <= titulo.y || d.y - titulo.y > altura * 1.05 || [...horas, ...resultados].some(x => x.y < d.y - altura * .4)) return null;
+    // a hora fica logo embaixo da data; o resultado, na mesma altura, à esquerda
+    const hora = horas.filter(x => x.y > d.y && x.y - d.y < altura * .5).sort((a, b) => a.y - b.y)[0];
+    const res = resultados.filter(x => Math.abs(x.y - d.y) < altura * .4).sort((a, b) => Math.abs(a.y - d.y) - Math.abs(b.y - d.y))[0];
+    if (!hora || !res) return null;
+    const [, dia, mes, ano] = DATA.exec(d.t)!, [, hh, mm] = HORA.exec(hora.t)!;
+    return { ganhou: /^V/i.test(RESULTADO.exec(res.t)![1]), fim: new Date(+ano, +mes - 1, +dia, +hh, +mm).getTime(), hora: `${hh}:${mm}`, dia: `${dia}/${mes}` };
 }
 
 /** enviado = hora da mensagem; inicio = quando a partida da fila começou (se souber) */
