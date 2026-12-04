@@ -4,6 +4,10 @@
  */
 
 // @ts-ignore
+import { desenharComprovante } from "./comprovante.js";
+// @ts-ignore
+import logo from "./logo.js";
+// @ts-ignore
 import qrcode from "./qrcode.js";
 
 export class ErroApi extends Error {
@@ -57,12 +61,6 @@ export function lerCentavos(s: string): number {
     const v = Math.round(parseFloat(t) * 100);
     return Number.isFinite(v) && v > 0 ? v : 0;
 }
-function esconder(p: { chave: string; chave_tipo?: string; }) {
-    const { chave } = p;
-    if (chave.includes("@")) { const [u, d] = chave.split("@"); return `${u.slice(0, 2)}•••@${d}`; }
-    return chave.length > 8 ? `${chave.slice(0, 3)}•••${chave.slice(-4)}` : chave;
-}
-
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", ...filhos: (Node | string | null | undefined | false)[]) {
     const e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -104,43 +102,8 @@ function cabecalho(titulo: string, sub: string, fechar: () => void) {
 }
 
 /* ================= comprovante em imagem ================= */
-export function dadosComprovante(p: Pagamento): [string, string][] {
-    const c = p.comprovante ?? {};
-    const receb = c.pixReceipt?.receiver ?? c.detalhes?.recipient ?? c.beneficiario ?? {};
-    const linhas: [string, string | null | undefined][] = [
-        ["Para", receb.name ?? receb.nome ?? p.jogador_nome],
-        ["CPF/CNPJ", receb.documentMasked ?? receb.documento],
-        ["Banco", receb.institution ?? receb.banco],
-        ["Chave", esconder(p)],
-        ["Data", quando(c.liquidado ?? p.finalizado ?? p.criado)],
-        ["Fila", p.fila_nome],
-        ["Código do Pix", p.e2e]
-    ];
-    return linhas.filter((l): l is [string, string] => !!l[1]);
-}
-
 export async function gerarComprovante(p: Pagamento): Promise<File> {
-    const linhas = dadosComprovante(p);
-    const W = 720, H = 300 + linhas.length * 74;
-    const cv = document.createElement("canvas");
-    cv.width = W; cv.height = H;
-    const g = cv.getContext("2d")!;
-    const fonte = (peso: number, px: number) => { g.font = `${peso} ${px}px "gg sans", "Segoe UI", sans-serif`; };
-    g.fillStyle = "#15131c"; g.fillRect(0, 0, W, H);
-    g.fillStyle = "#8b5cf6"; g.fillRect(0, 0, W, 10);
-    g.textBaseline = "alphabetic";
-    g.fillStyle = "#b9b4c7"; fonte(600, 24); g.fillText("Comprovante de Pix", 48, 76);
-    g.fillStyle = "#ffffff"; fonte(800, 72); g.fillText(dinheiro(p.valor_cents), 48, 160);
-    g.fillStyle = "#4ade80"; fonte(700, 26); g.fillText(p.tipo === "REEMBOLSO" ? "Reembolso pago" : "Pago", 48, 204);
-    linhas.forEach(([rot, val], i) => {
-        const y = 262 + i * 74;
-        g.fillStyle = "#2a2635"; g.fillRect(48, y - 24, W - 96, 1);
-        g.fillStyle = "#8f899f"; fonte(500, 20); g.fillText(rot, 48, y + 6);
-        g.fillStyle = "#f4f2f8"; fonte(600, 26);
-        let t = val;
-        while (g.measureText(t).width > W - 96 && t.length > 4) t = t.slice(0, -2) + "…";
-        g.fillText(t, 48, y + 36);
-    });
+    const cv: HTMLCanvasElement = await desenharComprovante(p, logo);
     const blob = await new Promise<Blob>((ok, falha) => cv.toBlob(b => b ? ok(b) : falha(new Error("imagem")), "image/png"));
     return new File([blob], `comprovante-${p.id.slice(0, 8)}.png`, { type: "image/png" });
 }
