@@ -3029,6 +3029,7 @@ async function perguntarIA(message: any): Promise<string> {
     // sem Nitro, emoji animado sairia como texto
     const nitro = !!(UserStore.getCurrentUser() as any)?.premiumType;
     const emojis: any[] = (EmojiStore.getGuildEmoji(canal.guild_id) ?? []).filter((e: any) => e.available !== false && (nitro || !e.animated));
+    log(`IA em #${canal.name}: ${[modo.linha ?? modo.modo ?? "tipo não identificado", modo.gelo && `gelo ${modo.gelo}`].filter(Boolean).join(", ")} | regras: ${regras.map(x => `${x.nome} (${x.texto.length} letras, ${x.imgs.length} imagens)`).join("; ")}`);
     const r = await ambiente.api("POST", "/api/ia", {
         pergunta: semDados(textoComEncaminhadas(message)) || "(o jogador mandou só uma imagem, sem texto)", quem: nomeDe(message.author.id, canal.guild_id),
         org: GuildStore.getGuild(canal.guild_id)?.name,
