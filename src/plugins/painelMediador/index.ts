@@ -1578,7 +1578,8 @@ async function sincronizar() {
 }
 
 /* ================= site da Vegas: filas ao vivo e conversas ================= */
-interface MsgSite { id: string; t: number; nome: string; avatar?: string; bot?: boolean; eu?: boolean; txt: string; imgs: { url: string; w?: number; h?: number; }[]; }
+interface MsgSite { id: string; t: number; nome: string; avatar?: string; bot?: boolean; eu?: boolean; txt: string; imgs: Fig[]; v: 2; figs?: Fig[]; emb?: any[]; comp?: any[]; st?: string[]; re?: { n: string; t: string; }; }
+interface Fig { url: string; w?: number; h?: number; }
 const conversas: Record<string, Map<string, MsgSite>> = {};                    // o que foi dito nas filas abertas
 const aEnviar: Record<string, { quando: number; chave: string; fim: boolean; }> = {};
 const jaEnviadas: Record<string, Map<string, string>> = {};
@@ -1587,20 +1588,54 @@ let siteFechado = 0;                     // o servidor avisou que o site ainda n
 let sigVivo = "", ultimoVivo = 0, sigServs = "";
 let mandando = false;
 
-const textoDoSite = (t: string) => t.replace(/<a?:(\w+):\d+>/g, ":$1:").replace(/<@!?(\d+)>/g, (_, id) => "@" + (nomeDe(id) ?? "alguém"))
-    .replace(/<@&\d+>/g, "@cargo").replace(/<#(\d+)>/g, (_, id) => "#" + ((ChannelStore.getChannel(id) as any)?.name ?? "canal")).trim();
+// o site mostra a mensagem igual à do Discord: o texto vai cru, só as menções viram nome (entre \uE000 e \uE001)
+const menc = (t: string) => `\uE000${t}\uE001`;
+const textoDoSite = (t: any) => typeof t !== "string" ? "" : t.replace(/<@!?(\d+)>/g, (_, id) => menc("@" + (nomeDe(id) ?? "alguém")))
+    .replace(/<@&\d+>/g, () => menc("@cargo")).replace(/<#(\d+)>/g, (_, id) => menc("#" + ((ChannelStore.getChannel(id) as any)?.name ?? "canal"))).slice(0, 3500);
+const corDoSite = (c: any) => typeof c === "number" ? "#" + c.toString(16).padStart(6, "0") : typeof c === "string" ? c : undefined;
 
 function paraSite(m: any): MsgSite | null {
     if (!m?.id || !m.author?.id) return null;
+    const figs: Fig[] = [];
+    const fig = (x: any) => {
+        const url = x?.proxy_url ?? x?.proxyURL ?? x?.proxyUrl ?? x?.url;
+        return typeof url === "string" && url.startsWith("https://") && figs.length < 10 ? figs.push({ url, w: x.width, h: x.height }) - 1 : undefined;
+    };
     const anexos = [...(m.attachments ?? []), ...(m.message_snapshots ?? m.messageSnapshots ?? []).flatMap((x: any) => x?.message?.attachments ?? [])];
-    const imgs = anexos.filter((a: any) => (a.content_type ?? a.contentType ?? "").startsWith("image") || /\.(png|jpe?g|webp|gif)$/i.test(a.filename ?? ""))
+    const imgs: Fig[] = anexos.filter((a: any) => (a.content_type ?? a.contentType ?? "").startsWith("image") || /\.(png|jpe?g|webp|gif)$/i.test(a.filename ?? ""))
         .map((a: any) => ({ url: a.url, w: a.width, h: a.height }));
-    const txt = textoDoSite(m.author.bot ? textoDaMensagem(m, false) : textoComEncaminhadas(m)).slice(0, 3500);
-    if (!txt && !imgs.length) return null;
+    const emb = (m.embeds ?? []).slice(0, 10).map((e: any) => ({
+        c: corDoSite(e.color), a: e.author?.name, t: textoDoSite(e.rawTitle ?? e.title), u: e.url, d: textoDoSite(e.rawDescription ?? e.description),
+        f: (e.fields ?? []).map((f: any) => ({ n: textoDoSite(f.rawName ?? f.name), v: textoDoSite(f.rawValue ?? f.value), i: !!f.inline })),
+        img: fig(e.image), th: fig(e.thumbnail), r: e.footer?.text
+    }));
+    const em = (e: any) => !e ? undefined : e.id ? `<${e.animated ? "a" : ""}:${e.name}:${e.id}>` : e.name;
+    const comp = (c: any): any => {
+        const f = () => (c.components ?? []).map(comp).filter(Boolean);
+        switch (c?.type) {
+            case 1: return { k: "l", f: f() };
+            case 2: return { k: "b", t: c.label, e: em(c.emoji), s: c.style, u: c.url };
+            case 3: case 5: case 6: case 7: case 8: return { k: "s", t: c.placeholder };
+            case 9: return { k: "sec", f: f(), a: c.accessory && comp(c.accessory) };
+            case 10: return { k: "t", t: textoDoSite(c.content) };
+            case 11: return { k: "th", i: fig(c.media) };
+            case 12: return { k: "g", i: (c.items ?? []).map((x: any) => fig(x.media)) };
+            case 14: return { k: "hr" };
+            case 17: return { k: "cx", c: corDoSite(c.accent_color ?? c.accentColor), f: f() };
+        }
+        return null;
+    };
+    const cs = (m.components ?? []).map(comp).filter(Boolean), txt = textoDoSite(textoComEncaminhadas(m)).trim();
+    // figurinhas (3 = animação que não é imagem) e a mensagem que está sendo respondida
+    const st = (m.sticker_items ?? m.stickerItems ?? []).filter((x: any) => x.format_type !== 3).map((x: any) => x.id);
+    const ref = m.message_reference ?? m.messageReference, alvo: any = m.referenced_message ?? (ref?.message_id && MessageStore.getMessage(ref.channel_id, ref.message_id));
+    const re = alvo?.author ? { n: alvo.author.globalName ?? alvo.author.global_name ?? alvo.author.username, t: textoDoSite(alvo.content).slice(0, 120) || "imagem" } : undefined;
+    if (!txt && !imgs.length && !emb.length && !cs.length && !st.length) return null;
     const { id, avatar, bot } = m.author;
     return {
         id: m.id, t: new Date(m.timestamp).getTime() || Date.now(), nome: m.author.globalName ?? m.author.global_name ?? m.author.username ?? "Jogador",
-        avatar: avatar ? `https://cdn.discordapp.com/avatars/${id}/${avatar}.png?size=64` : undefined, bot: !!bot, eu: id === minhaConta(), txt, imgs
+        avatar: avatar ? `https://cdn.discordapp.com/avatars/${id}/${avatar}.png?size=64` : undefined, bot: !!bot, eu: id === minhaConta(), txt, imgs, v: 2,
+        figs: figs.length ? figs : undefined, emb: emb.length ? emb : undefined, comp: cs.length ? cs : undefined, st: st.length ? st : undefined, re
     };
 }
 
@@ -1643,14 +1678,14 @@ const fechadas: Record<string, Map<string, MsgSite>> = {};
 
 async function mandarConversa(e: { chave: string; fim: boolean; }): Promise<boolean> {
     const canal = e.chave.split(":")[0], msgs = fechadas[e.chave] ?? conversas[canal], ja = jaEnviadas[e.chave] ??= new Map();
-    const novas = [...msgs?.values() ?? []].filter(m => ja.get(m.id) !== m.txt + m.imgs.length).slice(0, 50);
+    const novas = [...msgs?.values() ?? []].filter(m => ja.get(m.id) !== JSON.stringify(m)).slice(0, 25);
     if (novas.length) {
         const r = await Native.carteiraApi(minhaConta(), "POST", "/api/conversa", { chave: e.chave, msgs: novas });
         if (r.status === 400 && r.json?.erro) log("site: conversa recusada: " + r.json.erro.mensagem);
         else if (r.status !== 200) return false;
         if (r.json?.aberto === false) { siteFechado = Date.now() + 3_600_000; return true; }
-        for (const m of novas) ja.set(m.id, m.txt + m.imgs.length);
-        if (novas.length === 50) return false; // tem mais
+        for (const m of novas) ja.set(m.id, JSON.stringify(m));
+        if (novas.length === 25) return false; // tem mais
     }
     if (fechadas[e.chave]) { delete fechadas[e.chave]; delete jaEnviadas[e.chave]; }
     return true;
