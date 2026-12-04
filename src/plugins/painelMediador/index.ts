@@ -25,11 +25,11 @@ import { definePluginSettings } from "@api/Settings";
 import { checkForUpdates, update } from "@utils/updater";
 import { insertTextIntoChatInputBox, sendMessage } from "@utils/discord";
 import definePlugin, { IconComponent, OptionType, PluginNative } from "@utils/types";
-import { abrirCarteira, type Ambiente, CARTEIRA_CSS, confirmarPix, dinheiro, ErroApi, FINAIS, type FilaParaPagar, motivoDoPix, type Pagamento, pagarFilas, verPix } from "./carteiraJanela";
+import { abrirCarteira, type Ambiente, CARTEIRA_CSS, type CobrancaSala, configurarSala, confirmarPix, dinheiro, ErroApi, FINAIS, type FilaParaPagar, motivoDoPix, type Pagamento, pagarFilas, verPix } from "./carteiraJanela";
 import { lerModo, type Modo, porEmojis, regraVale, semDados, semMencoes, TIPOS_REGRA, type TipoRegra } from "./regrasIA";
 import { diferencas, lerCobranca, lerRecebido, type Recebido } from "./recebidos";
 import { type Pedacos, Sincronia } from "./sincronia";
-import { abrirJanelaQr, type Chave, fecharQr, lerValor, QR_CSS, reais } from "./qrJanela";
+import { abrirJanelaQr, type Chave, fecharQr, imagemDoQr, lerValor, QR_CSS, reais } from "./qrJanela";
 import { ChannelStore, DraftType, EmojiStore, GuildChannelStore, GuildMemberStore, GuildStore, Menu, MessageActions, MessageStore, NavigationRouter, Parser, React, ReadStateStore, RestAPI, SelectedChannelStore, SelectedGuildStore, showToast, UploadHandler, UserStore } from "@webpack/common";
 
 const TAG = "[PainelMediador]";
@@ -47,6 +47,7 @@ const REGRAS_KEY = "PainelMediador_regrasIA";
 const SINC_KEY = "PainelMediador_sincronia";
 const POS_KEY = "PainelMediador_posicao";
 const RAPIDAS_PADRAO: { nome?: string; texto: string; }[] = [];
+const SALA_KEY = "PainelMediador_novaSala";
 const RAPIDAS_FIXO_KEY = "PainelMediador_respostasFixas";
 // lista que vinha pronta numa versão anterior: quem nunca mexeu fica com a lista vazia
 const RAPIDAS_ANTIGAS = [
@@ -1188,9 +1189,7 @@ function processarFila(m: any) {
         if (temPalavra(texto, settings.store.palavrasRound)) { f.round = agora; mudou = true; }
         if (temPalavra(texto, settings.store.palavrasBug)) { f.bug = agora; mudou = true; }
         if (temPalavra(texto, settings.store.palavrasCancelar)) { f.cancelar = agora; mudou = true; }
-        // "cria"/"criar" sozinho só conta como pedido no começo da frase ("cria aí"), não gíria ("é cria")
-        const pedeCriar = texto.split(/[.!?\n]+/).some(fr => /^(cria|criar)(\s|$)/.test(limparTexto(fr)));
-        if (pedeCriar || temPalavra(texto, settings.store.palavrasRecriar)) { f.recriar ??= agora; mudou = true; }
+        if (pedeRecriar(texto)) { f.recriar ??= agora; mudou = true; }
     }
 
     // "tela fulano", "meet", "call": o jogador pediu análise (opção que vem desligada)
@@ -1275,6 +1274,7 @@ const orgDe = (guildId: string) => ({ org: GuildStore.getGuild(guildId)?.name ??
 let historico: { pagos: Pago[]; decisoes: Decisao[]; partidas: Partida[]; marcadas: Marcada[]; tickets: TicketFeito[]; } = historicoVazio();
 let servs: Record<string, number> = {};  // escolhidos no site: 0 = o plugin ignora esse servidor
 const ignorado = (guildId?: string) => !!guildId && servs[guildId] === 0;
+let novaSala: Record<string, CobrancaSala> = {}; // servidor -> quanto custa recriar a sala e para qual chave
 let regrasIA: Record<string, TipoRegra> = {}; // canal de regras -> para quais partidas vale
 let salas: Record<string, string> = {};  // quanto você ganha por fila em cada servidor
 
@@ -1757,6 +1757,7 @@ function lerPainel(): Pedacos {
     for (const d of historico.decisoes) o[`dc:${d.em}`] = JSON.stringify(d);
     for (const [k, v] of Object.entries(golpistas)) o[`go:${k}`] = JSON.stringify(v);
     for (const [k, v] of Object.entries(servs)) o[`sv:${k}`] = JSON.stringify(v);
+    for (const [k, v] of Object.entries(novaSala)) o[`sl:${k}`] = JSON.stringify(v);
     for (const [k, v] of Object.entries(regrasIA)) o[`rg:${k}`] = JSON.stringify(v);
     if (Object.keys(salas).length) o["cf:salas"] = JSON.stringify(salas);
     if (respostas.length) o["cf:respostas"] = JSON.stringify(respostas);
@@ -1786,6 +1787,7 @@ function aplicarPedaco(k: string, v: string | null, primeira = false) {
         case "dc": historico.decisoes = historico.decisoes.filter(d => String(d.em) !== a); if (x) historico.decisoes.push(x); return;
         case "go": return por(golpistas, a);
         case "rg": return por(regrasIA, a);
+        case "sl": return por(novaSala, a);
         case "sv":
             por(servs, a);
             if (x === 0) {
@@ -1823,7 +1825,7 @@ function salvarPainel() {
     DataStore.set(GOLPE_KEY, golpistas).catch(e => log("erro ao salvar golpistas", e));
     DataStore.set(RAPIDAS_KEY, respostas).catch(e => log("erro ao salvar respostas rápidas", e));
     DataStore.set(SALAS_KEY, salas).catch(e => log("erro ao salvar salas", e));
-    salvarRegras();
+    salvarRegras(); salvarNovaSala();
     DataStore.set(SERVS_KEY, servs).catch(e => log("erro ao salvar servidores", e));
     atualizar();
 }
@@ -1865,7 +1867,7 @@ async function conferirConta() {
         const guardado = await DataStore.get<{ painel: Pedacos; base: Pedacos | null; }>(`${SINC_KEY}_${conta}`);
         if (antiga) {
             await DataStore.set(`${SINC_KEY}_${antiga}`, { painel: lerPainel(), base });
-            filas = {}; analises = []; tickets = []; lidos = {}; pixCarteira = {}; historico = historicoVazio(); servs = {}; regrasIA = {};
+            filas = {}; analises = []; tickets = []; lidos = {}; pixCarteira = {}; historico = historicoVazio(); servs = {}; regrasIA = {}; novaSala = {};
             // conta nova neste PC começa com os jogadores marcados e as frases que já estavam aqui
             if (guardado) { golpistas = {}; respostas = []; salas = {}; }
             for (const [k, v] of Object.entries(guardado?.painel ?? {})) aplicarPedaco(k, v);
@@ -3109,6 +3111,34 @@ function BotaoVitoria({ message }: { message: any; }) {
         React.createElement("button", { className: "pm-vitoria", onClick: clicar, disabled: !!estado && estado !== "erro" }, rotulo));
 }
 
+/* ================= cobrar nova sala ================= */
+const salvarNovaSala = () => DataStore.set(SALA_KEY, novaSala).catch(e => log("erro ao salvar valor da nova sala", e));
+
+/** primeira vez em cada org: pede valor e chave. Depois é um clique: QR, valor e chave ficam prontos para enviar */
+async function cobrarSala(canal: any, mudar = false) {
+    const c = novaSala[canal.guild_id];
+    if (!c || mudar) {
+        // sugere a chave usada em outra org; o valor muda de uma para outra
+        const outra = Object.values(novaSala)[0];
+        configurarSala(GuildStore.getGuild(canal.guild_id)?.name ?? "", c ?? (outra && { ...outra, cents: 0 }), t => extrairChave(t)?.valor, x => {
+            novaSala[canal.guild_id] = x;
+            salvarNovaSala();
+            if (mudar) showToast({ text: "Valor e chave da nova sala salvos", variant: "success" }); else cobrarSala(canal).catch(e => log("erro ao cobrar sala", e));
+        });
+        return;
+    }
+    const arquivo = await imagemDoQr(c.chave, c.nome, c.cents / 100);
+    if (SelectedChannelStore.getChannelId() !== canal.id) return;
+    UploadHandler.promptToUpload([arquivo], canal, DraftType.ChannelMessage);
+    insertTextIntoChatInputBox(`Para recriar a sala, pague **${dinheiro(c.cents)}** no Pix:\n${c.chave}\n${c.nome}`);
+}
+const clicarSala = (canal: any, mudar = false) => cobrarSala(canal, mudar).catch(e => { log("erro ao cobrar sala", e); showToast({ text: "Não deu para gerar o QR. Tente de novo.", variant: "critical" }); });
+const BotaoSala = ({ message }: { message: any; }) => React.createElement("button", {
+    className: "pm-vitoria pm-qrbt", onClick: () => clicarSala(ChannelStore.getChannel(message.channel_id)), title: "Deixa o QR, o valor e a chave prontos para enviar"
+}, "▦ Cobrar nova sala");
+/** "cria"/"criar" sozinho só conta como pedido no começo da frase ("cria aí"), não gíria ("é cria") */
+const pedeRecriar = (texto: string) => texto.split(/[.!?\n]+/).some(fr => /^(cria|criar)(\s|$)/.test(limparTexto(fr))) || temPalavra(texto, settings.store.palavrasRecriar);
+
 /* ================= resposta com IA ================= */
 const salvarRegras = () => DataStore.set(REGRAS_KEY, regrasIA).catch(e => log("erro ao salvar canais de regras", e));
 
@@ -3243,6 +3273,10 @@ function podeIA(m: any): boolean {
 }
 
 const menuMensagem: NavContextMenuPatchCallback = (children, { message }: any) => {
+    const canal: any = message && ChannelStore.getChannel(message.channel_id);
+    if (canal && ehFila(canal)) children.push(
+        React.createElement(Menu.MenuItem, { id: "pm-sala", key: "s", label: "Cobrar nova sala", action: () => clicarSala(canal) }),
+        novaSala[canal.guild_id] && React.createElement(Menu.MenuItem, { id: "pm-sala-mudar", key: "m", label: "Mudar valor e chave da sala", action: () => clicarSala(canal, true) }));
     if (!podeIA(message)) return;
     children.push(React.createElement(Menu.MenuItem, { id: "pm-ia", label: "Responder com IA", action: () => responderIA(message) }));
 };
@@ -3563,6 +3597,7 @@ export default definePlugin({
                 const chave = extrairChave(m.author?.bot ? textoDasEmbeds(m) : textoComEncaminhadas(m));
                 if (chave?.valor) botoes.push(React.createElement(BotaoQr, { key: "q", message: m, chave }));
             }
+            if (!m.author?.bot && m.author?.id !== minhaConta() && pedeRecriar(textoComEncaminhadas(m))) botoes.push(React.createElement(BotaoSala, { key: "s", message: m }));
             if (ia) botoes.push(ia);
             if (!botoes.length) return null;
             return React.createElement("div", { style: { display: "flex", flexWrap: "wrap", gap: "6px" } }, ...botoes);
@@ -3594,6 +3629,7 @@ export default definePlugin({
             historico = { ...historicoVazio(), ...await DataStore.get<Partial<typeof historico>>(HIST_KEY) };
             salas = (await DataStore.get<typeof salas>(SALAS_KEY)) ?? {};
             servs = (await DataStore.get<typeof servs>(SERVS_KEY)) ?? {};
+            novaSala = (await DataStore.get<typeof novaSala>(SALA_KEY)) ?? {};
             regrasIA = (await DataStore.get<typeof regrasIA>(REGRAS_KEY)) ?? {};
             lidos = (await DataStore.get<Record<string, number>>(LIDOS_KEY)) ?? {};
             // versões antigas guardavam só o texto (string)

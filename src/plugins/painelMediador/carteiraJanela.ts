@@ -113,6 +113,33 @@ function cabecalho(titulo: string, sub: string, fechar: () => void) {
     return el("div", "pmc-topo", el("div", "", el("div", "pmc-tit", titulo), sub && el("div", "pmc-sub", sub)), x);
 }
 
+/* ================= nova sala: valor e chave de cada org ================= */
+export interface CobrancaSala { chave: string; nome: string; cents: number; }
+
+/** lerChave devolve a chave no formato do Pix, ou undefined se não for chave */
+export function configurarSala(org: string, atual: CobrancaSala | undefined, lerChave: (t: string) => string | undefined, salvar: (c: CobrancaSala) => void) {
+    const j = janela("pmc-pequena"), erro = el("div", "pmc-erro");
+    const campo = (rotulo: string, exemplo: string, valor: string) => {
+        const i = el("input", "pmc-in");
+        i.placeholder = exemplo; i.value = valor;
+        return { i, linha: el("label", "pmc-sala", el("span", "pmc-sub", rotulo), i) };
+    };
+    const valor = campo("Valor para recriar a sala", "0,50", atual ? (atual.cents / 100).toFixed(2).replace(".", ",") : "");
+    const chave = campo("Sua chave Pix", "CPF, celular, e-mail ou aleatória", atual?.chave ?? "");
+    const nome = campo("Nome de quem recebe", "Como aparece no banco", atual?.nome ?? "");
+    const ok = () => {
+        const cents = lerCentavos(valor.i.value), k = lerChave(chave.i.value.trim()), quem = nome.i.value.trim();
+        erro.textContent = !cents ? "Coloque o valor." : !k ? "Essa chave Pix não é válida." : !quem ? "Coloque o nome de quem recebe." : "";
+        if (erro.textContent) return;
+        j.fechar();
+        salvar({ chave: k!, nome: quem.slice(0, 60), cents });
+    };
+    for (const x of [valor, chave, nome]) x.i.onkeydown = ev => { ev.stopPropagation(); if (ev.key === "Enter") ok(); if (ev.key === "Escape") j.fechar(); };
+    j.card.append(cabecalho("Cobrar nova sala", org, j.fechar), valor.linha, chave.linha, nome.linha, erro,
+        el("div", "pmc-linha", botao("Cancelar", "pmc-sec", j.fechar), botao("Salvar", "pmc-pri", ok)));
+    valor.i.focus();
+}
+
 /* ================= comprovante em imagem ================= */
 export async function gerarComprovante(p: Pagamento): Promise<File> {
     const cv: HTMLCanvasElement = await desenharComprovante(p, logo);
@@ -606,6 +633,7 @@ export const CARTEIRA_CSS = `
 .pmc-pix { border-bottom: 1px solid #262231; }
 .pmc-pix summary { display: flex; align-items: center; gap: 10px; padding: 10px 0; cursor: pointer; list-style: none; }
 .pmc-pix-quem { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.pmc-sala { display: grid; gap: 5px; margin: 12px 0; }
 .pmc-estranho { margin: 10px 0; padding: 10px 12px; border: 1px solid #f0b232; border-radius: 10px; color: #f0b232; font-size: 13px; line-height: 1.45; }
 .pmc-compr { display: block; width: 100%; min-height: 120px; border-radius: 14px; margin: 10px 0; }
 .pmc-pix-mais { padding: 0 0 12px; }

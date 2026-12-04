@@ -50,6 +50,22 @@ export function pixCopiaECola(chave: string, nome: string, valor?: number): stri
     return corpo + crc16(corpo);
 }
 
+/** QR Pix em imagem, com borda branca (sem ela o app do banco não lê) */
+export async function imagemDoQr(chave: string, nome: string, valor?: number): Promise<File> {
+    const qr = qrcode(0, "M");
+    qr.addData(pixCopiaECola(chave, nome, valor));
+    qr.make();
+    const n = qr.getModuleCount(), p = Math.floor(600 / (n + 8)), lado = p * (n + 8);
+    const cv = document.createElement("canvas"), c = cv.getContext("2d")!;
+    cv.width = cv.height = lado;
+    c.fillStyle = "#fff";
+    c.fillRect(0, 0, lado, lado);
+    c.fillStyle = "#000";
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (qr.isDark(y, x)) c.fillRect((x + 4) * p, (y + 4) * p, p, p);
+    const b = await new Promise<Blob>((ok, falha) => cv.toBlob(x => x ? ok(x) : falha(new Error("imagem")), "image/png"));
+    return new File([b], "pix.png", { type: "image/png" });
+}
+
 export const reais = (v: number) => v.toFixed(2).replace(".", ",").replace(/\B(?=(\d{3})+(?!\d))/g, ".");
 
 /** "4" "4,5" "4,50" "4.50" "R$ 1.250,00" -> número; vazio/0 -> undefined (valor livre) */
