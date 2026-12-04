@@ -15,10 +15,13 @@
  * Botão "Setar vitória (.v)" embaixo de prints na fila: responde a mensagem com ".v".
  */
 
+import gitHash from "~git-hash";
+
 import { ChatBarButton, ChatBarButtonFactory } from "@api/ChatButtons";
 import { NavContextMenuPatchCallback } from "@api/ContextMenu";
 import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
+import { checkForUpdates, update } from "@utils/updater";
 import { insertTextIntoChatInputBox, sendMessage } from "@utils/discord";
 import definePlugin, { IconComponent, OptionType, PluginNative } from "@utils/types";
 import { abrirCarteira, type Ambiente, CARTEIRA_CSS, confirmarPix, dinheiro, ErroApi, FINAIS, type FilaParaPagar, type Pagamento, pagarFilas, verPix } from "./carteiraJanela";
@@ -799,7 +802,11 @@ function processarAnalise(message: any) {
     });
 }
 
-const nomeDe = (id: string): string | undefined => { const u: any = UserStore.getUser(id); return u?.globalName ?? u?.username; };
+/** nome da pessoa; com o servidor, o apelido que ela usa nele */
+const nomeDe = (id: string, guildId?: string): string | undefined => {
+    const u: any = UserStore.getUser(id);
+    return (guildId && GuildMemberStore.getNick(guildId, id)) || (u?.globalName ?? u?.username);
+};
 
 /* ================= fila: dúvida, reembolso, rv, pix, tempo ================= */
 function processarFila(m: any) {
@@ -856,7 +863,7 @@ function processarFila(m: any) {
     if (autor.bot) {
         if (!f.jog) {
             const ids = idsDaMensagem(m).filter(id => id !== eu && id !== autor.id && !(UserStore.getUser(id) as any)?.bot);
-            const nomes = ids.map(id => nomeDe(id) ?? (m.mentions ?? []).find((u: any) => u?.id === id)?.global_name ?? (m.mentions ?? []).find((u: any) => u?.id === id)?.username).filter(Boolean);
+            const nomes = ids.map(id => nomeDe(id, canal?.guild_id) ?? (m.mentions ?? []).find((u: any) => u?.id === id)?.global_name ?? (m.mentions ?? []).find((u: any) => u?.id === id)?.username).filter(Boolean);
             if (nomes.length >= 2) { f.jog = nomes.slice(0, 2); mudou = true; }
         }
         const t = (textoDasEmbeds(m) + "\n" + textoDosComponentes(m.components).join("\n")).toLowerCase();
@@ -1585,7 +1592,7 @@ async function sincronizar() {
 }
 
 /* ================= site da Vegas: filas ao vivo e conversas ================= */
-interface MsgSite { id: string; t: number; nome: string; avatar?: string; bot?: boolean; eu?: boolean; txt: string; imgs: Fig[]; v: 2; figs?: Fig[]; emb?: any[]; comp?: any[]; st?: string[]; re?: { n: string; t: string; }; }
+interface MsgSite { id: string; t: number; nome: string; cor?: string; avatar?: string; bot?: boolean; eu?: boolean; txt: string; imgs: Fig[]; v: 2; figs?: Fig[]; emb?: any[]; comp?: any[]; st?: string[]; re?: { n: string; t: string; }; }
 interface Fig { url: string; w?: number; h?: number; }
 const conversas: Record<string, Map<string, MsgSite>> = {};                    // o que foi dito nas filas abertas
 const aEnviar: Record<string, { quando: number; chave: string; fim: boolean; }> = {};
@@ -1597,12 +1604,15 @@ let mandando = false;
 
 // o site mostra a mensagem igual à do Discord: o texto vai cru, só as menções viram nome (entre \uE000 e \uE001)
 const menc = (t: string) => `\uE000${t}\uE001`;
-const textoDoSite = (t: any) => typeof t !== "string" ? "" : t.replace(/<@!?(\d+)>/g, (_, id) => menc("@" + (nomeDe(id) ?? "alguém")))
+let guildDaMsg: string | undefined;
+const textoDoSite = (t: any) => typeof t !== "string" ? "" : t.replace(/<@!?(\d+)>/g, (_, id) => menc("@" + (nomeDe(id, guildDaMsg) ?? "alguém")))
     .replace(/<@&\d+>/g, () => menc("@cargo")).replace(/<#(\d+)>/g, (_, id) => menc("#" + ((ChannelStore.getChannel(id) as any)?.name ?? "canal"))).slice(0, 3500);
 const corDoSite = (c: any) => typeof c === "number" ? "#" + c.toString(16).padStart(6, "0") : typeof c === "string" ? c : undefined;
 
 function paraSite(m: any): MsgSite | null {
     if (!m?.id || !m.author?.id) return null;
+    guildDaMsg = (ChannelStore.getChannel(m.channel_id) as any)?.guild_id;
+    const membro = guildDaMsg ? GuildMemberStore.getMember(guildDaMsg, m.author.id) : null;
     const figs: Fig[] = [];
     const fig = (x: any) => {
         const url = x?.proxy_url ?? x?.proxyURL ?? x?.proxyUrl ?? x?.url;
@@ -1636,11 +1646,11 @@ function paraSite(m: any): MsgSite | null {
     // figurinhas (3 = animação que não é imagem) e a mensagem que está sendo respondida
     const st = (m.sticker_items ?? m.stickerItems ?? []).filter((x: any) => x.format_type !== 3).map((x: any) => x.id);
     const ref = m.message_reference ?? m.messageReference, alvo: any = m.referenced_message ?? (ref?.message_id && MessageStore.getMessage(ref.channel_id, ref.message_id));
-    const re = alvo?.author ? { n: alvo.author.globalName ?? alvo.author.global_name ?? alvo.author.username, t: textoDoSite(alvo.content).slice(0, 120) || "imagem" } : undefined;
+    const re = alvo?.author ? { n: nomeDe(alvo.author.id, guildDaMsg) ?? alvo.author.globalName ?? alvo.author.global_name ?? alvo.author.username, t: textoDoSite(alvo.content).slice(0, 120) || "imagem" } : undefined;
     if (!txt && !imgs.length && !emb.length && !cs.length && !st.length) return null;
     const { id, avatar, bot } = m.author;
     return {
-        id: m.id, t: new Date(m.timestamp).getTime() || Date.now(), nome: m.author.globalName ?? m.author.global_name ?? m.author.username ?? "Jogador",
+        id: m.id, t: new Date(m.timestamp).getTime() || Date.now(), nome: membro?.nick ?? m.member?.nick ?? m.author.globalName ?? m.author.global_name ?? m.author.username ?? "Jogador", cor: membro?.colorString ?? undefined,
         avatar: avatar ? `https://cdn.discordapp.com/avatars/${id}/${avatar}.png?size=64` : undefined, bot: !!bot, eu: id === minhaConta(), txt, imgs, v: 2,
         figs: figs.length ? figs : undefined, emb: emb.length ? emb : undefined, comp: cs.length ? cs : undefined, st: st.length ? st : undefined, re
     };
@@ -1710,8 +1720,10 @@ async function mandarParaSite() {
         if (sig !== sigVivo || Date.now() - ultimoVivo > 60_000) {
             const servidores = Object.values(GuildStore.getGuilds()).map((g: any) => ({ id: g.id, nome: g.name, icone: g.icon ? `https://cdn.discordapp.com/icons/${g.id}/${g.icon}.png?size=96` : undefined }));
             const ss = minhaConta() + JSON.stringify(servidores);
-            const r = await Native.carteiraApi(minhaConta(), "POST", "/api/aovivo", { filas: lst, servidores: ss === sigServs ? undefined : servidores });
+            const r = await Native.carteiraApi(minhaConta(), "POST", "/api/aovivo", { ver: gitHash, filas: lst, servidores: ss === sigServs ? undefined : servidores });
             if (r.status !== 200) { sincEspera = Date.now() + 15_000; return; }
+            const nova = !!r.json?.nova && Date.now() > adiarVersao;
+            if (nova !== versaoNova) { versaoNova = nova; desenharPainel(); }
             if (r.json?.aberto === false) { siteFechado = Date.now() + 3_600_000; return; }
             sigVivo = sig; sigServs = ss; ultimoVivo = Date.now();
         }
@@ -2278,6 +2290,26 @@ function botaoPagarFilas(): HTMLElement {
     return b;
 }
 
+/** saiu versão nova do painel: um botão baixa (quando precisa) e recarrega */
+let versaoNova = false;
+function caixaAtualizar(): HTMLElement {
+    const caixa = el("div", "pm-caixa pm-conectar");
+    const bt = el("button", "pm-av-pago", "Atualizar"), bts = el("div", "pm-av-bts");
+    bt.onclick = async () => {
+        bt.textContent = "Atualizando…";
+        (bt as HTMLButtonElement).disabled = true;
+        try { if (await checkForUpdates()) await update(); } catch (e) { log("erro ao atualizar", e); }
+        location.reload();
+    };
+    bts.append(bt);
+    const x = el("span", "pm-x", "✕");
+    x.title = "Depois";
+    x.onclick = () => { versaoNova = false; adiarVersao = Date.now() + 2 * 3_600_000; desenharPainel(); };
+    caixa.append(el("span", undefined, "Saiu uma versão nova do painel"), bts, x);
+    return caixa;
+}
+let adiarVersao = 0;
+
 /** sem a conta conectada, este PC não recebe o painel dela (o ✕ esconde para sempre) */
 function caixaConectar(): HTMLElement {
     const caixa = el("div", "pm-caixa pm-conectar");
@@ -2399,7 +2431,7 @@ const desenharPainel = seguro("desenharPainel", () => {
     const avisos = calcularAvisos();
     sigAvisos = assinaturaAvisos(avisos);
     sigAtivas = assinaturaAtivas();
-    raiz.replaceChildren(...caixasAvisos(avisos), ...(semLogin && settings.store.sincronizar && !semLoginOculto.includes(contaPainel) ? [caixaConectar()] : []),
+    raiz.replaceChildren(...(versaoNova ? [caixaAtualizar()] : []), ...caixasAvisos(avisos), ...(semLogin && settings.store.sincronizar && !semLoginOculto.includes(contaPainel) ? [caixaConectar()] : []),
         ...(sigAtivas ? [caixaAtivas()] : []), caixa);
     if (settings.store.tickets && tickets.length) raiz.append(caixaTickets());
     if (settings.store.respostasRapidas && respostasFixas) raiz.append(caixaRespostas());
