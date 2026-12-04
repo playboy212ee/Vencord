@@ -3129,6 +3129,19 @@ function BotaoVitoria({ message }: { message: any; }) {
 /* ================= cobrar nova sala ================= */
 const salvarNovaSala = () => DataStore.set(SALA_KEY, novaSala).catch(e => log("erro ao salvar valor da nova sala", e));
 
+const TEXTO_SALA = "Para recriar a sala, pague";
+let chaveDaSala: { canal: string; chave: string; ate: number; } | null = null;
+/** você enviou a cobrança: a chave vai sozinha em seguida (no celular, "Copiar texto" copia a mensagem inteira) */
+function mandarChaveDaSala(m: any) {
+    const x = chaveDaSala;
+    if (!x || m.channel_id !== x.canal || m.author?.id !== minhaConta() || !m.content?.startsWith(TEXTO_SALA)) return;
+    chaveDaSala = null;
+    if (Date.now() < x.ate) sendMessage(x.canal, { content: x.chave }, true).catch(e => {
+        log("erro ao enviar a chave da sala", e);
+        showToast({ text: "O QR foi, mas a chave não. Mande a chave você.", variant: "critical" });
+    });
+}
+
 /** primeira vez em cada org: pede valor e chave. Depois é um clique: QR, valor e chave ficam prontos para enviar */
 async function cobrarSala(canal: any, mudar = false) {
     const org = canal.guild_id ?? "dm", c = novaSala[org]; // conversa privada tem o próprio preço
@@ -3145,7 +3158,8 @@ async function cobrarSala(canal: any, mudar = false) {
     const arquivo = await imagemDoQr(c.chave, c.nome, c.cents / 100);
     if (SelectedChannelStore.getChannelId() !== canal.id) return;
     UploadHandler.promptToUpload([arquivo], canal, DraftType.ChannelMessage);
-    insertTextIntoChatInputBox(`Para recriar a sala, pague **${dinheiro(c.cents)}** no Pix:\n${c.chave}\n${c.nome}`.trim());
+    insertTextIntoChatInputBox(`${TEXTO_SALA} **${dinheiro(c.cents)}** no Pix${c.nome ? ` para ${c.nome}` : ""}. A chave está logo abaixo:`);
+    chaveDaSala = { canal: canal.id, chave: c.chave, ate: Date.now() + 5 * 60_000 };
 }
 const clicarSala = (canal: any, mudar = false) => cobrarSala(canal, mudar).catch(e => { log("erro ao cobrar sala", e); showToast({ text: "Não deu para gerar o QR. Tente de novo.", variant: "critical" }); });
 const BotaoSala = ({ message }: { message: any; }) => React.createElement("button", {
@@ -3739,6 +3753,7 @@ export default definePlugin({
 
     flux: {
         MESSAGE_CREATE: seguro("MESSAGE_CREATE", ({ message, optimistic }: any) => {
+            if (!optimistic && message) seguro("chave da sala", mandarChaveDaSala)(message);
             if (optimistic || !message?.channel_id || ignorado((ChannelStore.getChannel(message.channel_id) as any)?.guild_id)) return;
             seguro("análise", processarAnalise)(message);
             seguro("fila", processarFila)(message);
