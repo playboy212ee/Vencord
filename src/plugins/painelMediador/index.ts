@@ -3007,7 +3007,7 @@ async function perguntarIA(message: any): Promise<string> {
     if (!doServidor.length) throw new Error("Primeiro marque o canal de regras deste servidor: botão direito no canal → Regras da IA.");
     const msgs: any[] = (MessageStore.getMessages(canal.id) as any)?.toArray?.() ?? [];
     const modo = modoDaFila(canal, msgs), valem = doServidor.filter(([, t]) => regraVale(t, modo));
-    const regras = await Promise.all((valem.length ? valem : doServidor).slice(0, 6).map(async ([id, t]) => {
+    const regras = await Promise.all((valem.length ? valem : doServidor).slice(0, 8).map(async ([id, t]) => {
         const { texto, imgs } = await lerRegras(id);
         return { nome: `${(ChannelStore.getChannel(id) as any)?.name} — ${TIPOS_REGRA.find(x => x[0] === t)?.[1]}`, texto, imgs };
     }));
@@ -3017,6 +3017,7 @@ async function perguntarIA(message: any): Promise<string> {
     const emojis: any[] = (EmojiStore.getGuildEmoji(canal.guild_id) ?? []).filter((e: any) => e.available !== false && (nitro || !e.animated));
     const r = await ambiente.api("POST", "/api/ia", {
         pergunta: semDados(textoComEncaminhadas(message)), quem: nomeDe(message.author.id, canal.guild_id),
+        org: GuildStore.getGuild(canal.guild_id)?.name,
         tipo: [modo.linha ?? modo.modo, modo.gelo && `gelo ${modo.gelo}`, canal.name].filter(Boolean).join(", "),
         regras, emojis: emojis.map(e => e.name),
         conversa: msgs.filter(m => m.id !== message.id).slice(-15).map(m => ({

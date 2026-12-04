@@ -2,9 +2,10 @@
  * PainelMediador — o que a IA precisa saber para responder: tipo da partida, canais de regras e emojis do servidor.
  */
 
-export type TipoRegra = "geral" | "x1" | "infinito" | "normal";
+export type TipoRegra = "geral" | "analise" | "x1" | "infinito" | "normal";
 export const TIPOS_REGRA: [TipoRegra, string][] = [
     ["geral", "Regras gerais (valem sempre)"],
+    ["analise", "Análise e telagem"],
     ["x1", "Só 1x1"],
     ["infinito", "Só 1x1 gelo infinito"],
     ["normal", "Só 1x1 gelo normal"]
@@ -23,9 +24,9 @@ export function lerModo(texto: string): Modo {
     return { modo: m && `${m}x${m}`, gelo: inf === normal ? undefined : inf ? "infinito" : "normal", linha };
 }
 
-/** 2x2 para cima: só as regras gerais. 1x1: as gerais e as do gelo da partida. Sem saber o tipo: todas, com o nome de cada uma */
+/** 2x2 para cima: só as regras gerais e as de análise. 1x1: também as do gelo da partida. Sem saber o tipo: todas, com o nome de cada uma */
 export function regraVale(tipo: TipoRegra, { modo, gelo }: Modo): boolean {
-    if (tipo === "geral") return true;
+    if (tipo === "geral" || tipo === "analise") return true;
     if (modo && modo !== "1x1") return false;
     return tipo === "x1" || !gelo || tipo === gelo;
 }
