@@ -353,6 +353,7 @@ interface Fila {
     marcado?: boolean;                               // te marcaram nessa aposta
     jog?: string[];                                  // os 2 jogadores
     val?: number;                                    // "Recebe: R$ 2,00" do bot
+    pagos?: string[];                                // "pago fulano" que o bot confirmou com ✔ (bot que só manda imagem)
     ini?: number;                                    // o canal virou essa partida nessa hora (as mensagens de antes são de outra)
     v?: { em: number; org: string; orgId: string; }; // você deu o comando de vitória: 1 partida
     pago?: { em: number; valor?: number; pix?: string; saindo?: boolean; timer?: boolean; conta?: string; };          // você marcou como pago
@@ -826,6 +827,38 @@ function ehVitoria(m: any): boolean {
     return dito === cmd || dito.startsWith(cmd + " ");
 }
 
+/* Bots que confirmam o Pix só com imagem (ex: Quebrada AutoMed): o jogador escreve "pago Fulano" e o bot reage com ✔ */
+const PAGO_RE = /^\s*(pago|paguei|pix feito)(?![\p{L}\p{N}])/iu;
+const CHECK_RE = /check|certo|confirm|verific|aprov|✅|✔|☑/i;
+const ditos = new Map<string, string>(); // mensagem "pago ..." -> quem disse que pagou
+
+const quemPagou = (m: any) => `${m.author?.id}:${limparTexto(m.content)}`;
+function anotarPago(m: any) {
+    if (m.author?.bot || !PAGO_RE.test(m.content ?? "")) return;
+    ditos.set(m.id, quemPagou(m));
+    if (ditos.size > 300) ditos.delete(ditos.keys().next().value!);
+}
+function confirmarPago(channelId: string, dito: string) {
+    const canal: any = ChannelStore.getChannel(channelId);
+    if (!canal || ignorado(canal.guild_id) || !ehFila(canal)) return;
+    const f: Fila = filas[channelId] ??= { hist: {}, nome: canal.name };
+    if (f.pixOk || f.pagos?.includes(dito)) return; // o mesmo pagamento não conta duas vezes
+    (f.pagos ??= []).push(dito);
+    f.bot = true;
+    if (f.pagos.length >= 2) { f.pixOk = true; delete f.pix; delete f.reembolso; } else f.pix = "1/2";
+    log(`#${canal.name}: Pix confirmado pelo ✔ do bot (${f.pagos.length}/2)`);
+    salvarFilas(); agendarMarcacao();
+}
+/** fila recém-criada com esse tipo de bot: ninguém pagou ainda */
+function comecoAutoMed(m: any, f: Fila): boolean {
+    const nome = `${m.author?.username ?? ""} ${m.author?.globalName ?? m.author?.global_name ?? ""}`;
+    if (f.pix || f.pixOk || f.pagos || !/auto\s?med/i.test(nome)) return false;
+    const inicio = f.ini ?? Number(BigInt(m.channel_id) >> 22n) + 1420070400000;
+    if (Date.now() - inicio > 15 * 60_000) return false; // já estava rolando: não dá para saber
+    f.pix = "0/2";
+    return true;
+}
+
 /** .v dado no celular ou em outro PC sem o plugin: conta quando a fila é aberta aqui (só lê o que o Discord já carregou) */
 function recuperarVitoria(channelId: string, msgs: any[]) {
     const canal: any = ChannelStore.getChannel(channelId);
@@ -869,6 +902,7 @@ function processarFila(m: any) {
     if (agora > (f.ultima ?? 0)) f.ultima = agora;
 
     if (autor.bot && lerCartao(m, f, canal)) mudou = true;
+    if (autor.bot ? comecoAutoMed(m, f) : anotarPago(m)) mudou = true;
     // aposta em que te marcaram (conta uma vez por partida)
     if (eu && canal && !f.marcado && autor.id !== eu && (m.mentions ?? []).some((u: any) => (u?.id ?? u) === eu)) {
         f.marcado = true;
@@ -3260,8 +3294,21 @@ export default definePlugin({
             if (message.author?.bot) seguro("fila", processarFila)(message);
             seguro("conversa", guardarMensagem)(message);
         }),
+        MESSAGE_REACTION_ADD: seguro("MESSAGE_REACTION_ADD", ({ channelId, messageId, userId, emoji }: any) => {
+            if (userId === minhaConta() || !CHECK_RE.test(emoji?.name ?? "")) return;
+            const u: any = UserStore.getUser(userId);
+            if (u && !u.bot) return; // jogador reagindo não confirma nada
+            const m: any = MessageStore.getMessage(channelId, messageId);
+            if (m) anotarPago(m);
+            const dito = ditos.get(messageId);
+            if (dito) confirmarPago(channelId, dito);
+        }),
         LOAD_MESSAGES_SUCCESS: seguro("LOAD_MESSAGES_SUCCESS", ({ channelId, messages }: any) => {
-            if (carregado && channelId && messages?.length) recuperarVitoria(channelId, messages);
+            if (!carregado || !channelId || !messages?.length) return;
+            recuperarVitoria(channelId, messages);
+            // ✔ que o bot deu antes de você abrir a fila
+            for (const m of messages) if (!m.author?.bot && PAGO_RE.test(m.content ?? "") && new Date(m.timestamp).getTime() >= (filas[channelId]?.ini ?? Date.now() - 12 * 3_600_000)
+                && (m.reactions ?? []).some((x: any) => CHECK_RE.test(x.emoji?.name ?? ""))) confirmarPago(channelId, quemPagou(m));
         }),
         CHANNEL_SELECT: seguro("CHANNEL_SELECT", ({ channelId }: any) => {
             if (channelId) tirarTicket(channelId);
