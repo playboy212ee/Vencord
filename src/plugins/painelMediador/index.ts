@@ -809,6 +809,41 @@ const nomeDe = (id: string, guildId?: string): string | undefined => {
 };
 
 /* ================= fila: dúvida, reembolso, rv, pix, tempo ================= */
+/** cartão do bot: quanto o vencedor recebe e quem são os 2 jogadores */
+function lerCartao(m: any, f: Fila, canal: any): boolean {
+    let mudou = false;
+    const x = !f.val && RECEBE_RE.exec(textoDaMensagem(m, false));
+    if (x) { f.val = parseFloat(x[1].replace(/\./g, "").replace(",", ".")); mudou = true; }
+    if (!f.jog) {
+        const ids = idsDaMensagem(m).filter(id => id !== minhaConta() && id !== m.author.id && !(UserStore.getUser(id) as any)?.bot);
+        const nomes = ids.map(id => { const u = (m.mentions ?? []).find((y: any) => y?.id === id); return nomeDe(id, canal?.guild_id) ?? u?.global_name ?? u?.username; }).filter(Boolean);
+        if (nomes.length >= 2) { f.jog = nomes.slice(0, 2); mudou = true; }
+    }
+    return mudou;
+}
+function ehVitoria(m: any): boolean {
+    const cmd = (settings.store.textoVitoria || ".v").trim().toLowerCase(), dito = (m.content ?? "").trim().toLowerCase();
+    return dito === cmd || dito.startsWith(cmd + " ");
+}
+
+/** .v dado no celular ou em outro PC sem o plugin: conta quando a fila é aberta aqui (só lê o que o Discord já carregou) */
+function recuperarVitoria(channelId: string, msgs: any[]) {
+    const canal: any = ChannelStore.getChannel(channelId);
+    if (!canal?.guild_id || ignorado(canal.guild_id) || !ehFila(canal)) return;
+    const f: Fila = filas[channelId] ?? { hist: {}, nome: canal.name };
+    // canal fixo usado em várias partidas: sem saber quando esta começou, não dá para saber de qual é o .v
+    const nasceu = Number(BigInt(channelId) >> 22n) + 1420070400000;
+    if (f.v || !f.ini && Date.now() - nasceu > 86_400_000) return;
+    const lst = msgs.map(m => ({ m, t: new Date(m.timestamp).getTime() })).filter(x => x.t >= (f.ini ?? 0)).sort((a, b) => a.t - b.t);
+    const v = lst.find(x => x.m.author?.id === minhaConta() && ehVitoria(x.m));
+    if (!v) return;
+    for (const { m } of lst) if (m.author?.bot) lerCartao(m, f, canal);
+    filas[channelId] = f;
+    f.ultima ??= lst.at(-1)!.t;
+    f.v = { em: v.t, ...orgDe(canal.guild_id) };
+    contarPartida(channelId);
+    salvarFilas(); agendarMarcacao();
+}
 function processarFila(m: any) {
     const canal: any = ChannelStore.getChannel(m.channel_id);
     if (!ehFila(canal)) {
@@ -833,10 +868,7 @@ function processarFila(m: any) {
     let mudou = false;
     if (agora > (f.ultima ?? 0)) f.ultima = agora;
 
-    if (autor.bot && !f.val) {
-        const x = RECEBE_RE.exec(textoDaMensagem(m, false));
-        if (x) { f.val = parseFloat(x[1].replace(/\./g, "").replace(",", ".")); mudou = true; }
-    }
+    if (autor.bot && lerCartao(m, f, canal)) mudou = true;
     // aposta em que te marcaram (conta uma vez por partida)
     if (eu && canal && !f.marcado && autor.id !== eu && (m.mentions ?? []).some((u: any) => (u?.id ?? u) === eu)) {
         f.marcado = true;
@@ -861,11 +893,6 @@ function processarFila(m: any) {
 
     // mensagens do bot: PIX 1/2
     if (autor.bot) {
-        if (!f.jog) {
-            const ids = idsDaMensagem(m).filter(id => id !== eu && id !== autor.id && !(UserStore.getUser(id) as any)?.bot);
-            const nomes = ids.map(id => nomeDe(id, canal?.guild_id) ?? (m.mentions ?? []).find((u: any) => u?.id === id)?.global_name ?? (m.mentions ?? []).find((u: any) => u?.id === id)?.username).filter(Boolean);
-            if (nomes.length >= 2) { f.jog = nomes.slice(0, 2); mudou = true; }
-        }
         const t = (textoDasEmbeds(m) + "\n" + textoDosComponentes(m.components).join("\n")).toLowerCase();
         if (!f.bot && BOT_FILA_RE.test(t)) { f.bot = true; mudou = true; }
         const setarPix = (novo: string | undefined) => {
@@ -928,9 +955,8 @@ function processarFila(m: any) {
         delete f.reembolso;
         delete f.round;
         f.resp = agora; // respondeu: zera o "!"
-        const cmdV = (settings.store.textoVitoria || ".v").trim().toLowerCase(), dito = (m.content ?? "").trim().toLowerCase();
         // comando de vitória = 1 partida acabada, na hora. Repetir (revanche, correção) na mesma fila não conta de novo
-        if (!f.v && (dito === cmdV || dito.startsWith(cmdV + " "))) {
+        if (!f.v && ehVitoria(m)) {
             f.v = { em: agora, ...orgDe(canal.guild_id) };
             contarPartida(m.channel_id);
         }
@@ -3233,6 +3259,9 @@ export default definePlugin({
             // bot que edita a embed de pagamento (1/2 -> 2/2)
             if (message.author?.bot) seguro("fila", processarFila)(message);
             seguro("conversa", guardarMensagem)(message);
+        }),
+        LOAD_MESSAGES_SUCCESS: seguro("LOAD_MESSAGES_SUCCESS", ({ channelId, messages }: any) => {
+            if (carregado && channelId && messages?.length) recuperarVitoria(channelId, messages);
         }),
         CHANNEL_SELECT: seguro("CHANNEL_SELECT", ({ channelId }: any) => {
             if (channelId) tirarTicket(channelId);
