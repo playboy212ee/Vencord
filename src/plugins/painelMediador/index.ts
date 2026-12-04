@@ -1259,7 +1259,7 @@ const minhaConta = () => UserStore.getCurrentUser()?.id ?? "";
 /** Pix da carteira que ainda não terminaram, ou que terminaram e você ainda não viu */
 interface PixCarteira { conta: string; canal: string; nome: string; jogador: string; valorCents: number; reembolso: boolean; inicio: number; fim?: string; fimEm?: number; }
 let pixCarteira: Record<string, PixCarteira> = {};
-const salvarPix = () => DataStore.set(PIX_KEY, pixCarteira).catch(e => log("erro ao salvar Pix da carteira", e));
+const salvarPix = async () => carregado && DataStore.set(PIX_KEY, pixCarteira).catch(e => log("erro ao salvar Pix da carteira", e));
 
 const ambiente: Ambiente = {
     async api(metodo, caminho, corpo) {
