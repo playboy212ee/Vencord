@@ -2644,7 +2644,7 @@ function linhasDoPainel(avisos: Aviso[]): Record<Aba, LinhaPainel[]> {
             dica: juntar(nomeCurto(a.canal), a.guildId && GuildStore.getGuild(a.guildId)?.name), texto: a.tela ? "Pediram tela, o meet ainda não foi criado" : juntar(/[a-z]{3}-[a-z]{4}-[a-z]{3}/.exec(a.link ?? "")?.[0], a.entrouEm ? `entrou às ${hora(a.entrouEm)}` : ""),
             botoes: [
                 a.link ? [a.entrouEm ? "Voltar" : "Entrar", "pm-pri", () => { abrirLink(a.link!); marcarEntrou(a.channelId); }] : ["Abrir", "pm-pri", ir],
-                ["Ganhou", "", () => mudarStatus(a.channelId, "vencedor")], ["W.O.", "", () => mudarStatus(a.channelId, "wo")], ["SS", "", () => mudarStatus(a.channelId, "ss")], ["✕", "", () => concluir(a.channelId)]
+                ["Win", "", () => mudarStatus(a.channelId, "vencedor")], ["W.O.", "", () => mudarStatus(a.channelId, "wo")], ["SS", "", () => mudarStatus(a.channelId, "ss")], ["✕", "", () => concluir(a.channelId)]
             ]
         };
     });
