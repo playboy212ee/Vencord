@@ -241,7 +241,7 @@ export async function confirmarPix(amb: Ambiente, tipo: "PAGAR" | "REEMBOLSO", f
             corpo.replaceChildren(el("div", "pmc-erro", msgErro(e)), botao("Tentar de novo", "pmc-sec", mostrar));
             return;
         }
-        const total = itens.reduce((s, i) => s + i.valorCents + me.taxaPixCents, 0);
+        const envio = taxaDoEnvio(me, itens.map(i => i.valorCents)), total = envio.total;
         const falta = total - me.saldoCents;
         const erro = el("div", "pmc-erro"), estranho = tipo === "PAGAR" ? valorEstranho(amb, fila, itens[0].valorCents) : 0;
         const enviar = async (forcar: boolean) => {
@@ -260,7 +260,7 @@ export async function confirmarPix(amb: Ambiente, tipo: "PAGAR" | "REEMBOLSO", f
         corpo.replaceChildren(
             ...itens.map(i => el("div", "pmc-destino", el("div", "", el("b", "", i.jogadorNome), el("div", "pmc-sub", `${i.chaveTipo ?? "chave"} ${i.chave}`)), el("b", "pmc-num", dinheiro(i.valorCents)))),
             el("dl", "pmc-conta",
-                el("dt", "", "Taxa"), el("dd", "", dinheiro(me.taxaPixCents * itens.length)),
+                el("dt", "", "Taxa"), el("dd", "", dinheiro(envio.taxa) + (envio.nova ? " · Pix pequenos" : "")),
                 el("dt", "", "Sai da carteira"), el("dd", "", dinheiro(total)),
                 el("dt", "", "Saldo depois"), el("dd", falta > 0 ? "pmc-ruim" : "", dinheiro(me.saldoCents - total))),
             estranho ? el("div", "pmc-estranho", el("b", "", "⚠ Valor bem maior que a fila"), el("div", "", `A fila é de ${dinheiro(estranho)} e você vai enviar ${dinheiro(itens[0].valorCents)}.`)) : "",
@@ -348,7 +348,8 @@ export async function pagarFilas(amb: Ambiente, lista: FilaParaPagar[]) {
         const todas = botao("Marcar as sem aviso", "pmc-sec", () => { prontas().forEach(l => { l.marca.checked = true; }); somar(); });
         function somar() {
             const m = linhas.filter(l => l.marca.checked);
-            const total = m.reduce((t, l) => t + lerCentavos(l.valor.value) + me.taxaPixCents, 0);
+            const saldos = me.contaNova ? [me.contaNova.saldoCents, me.contaNova.saldoPrincipalCents] : undefined;
+            const total = m.reduce((t, l) => t + taxaDoEnvio(me, [lerCentavos(l.valor.value)], saldos).total, 0);
             const depois = me.saldoCents - total;
             resumo.textContent = !m.length ? `Saldo: ${dinheiro(me.saldoCents)}`
                 : depois < 0 ? `Sai ${dinheiro(total)} com as taxas. Faltam ${dinheiro(-depois)}.` : `Sai ${dinheiro(total)} com as taxas. Sobra ${dinheiro(depois)}.`;
@@ -443,6 +444,20 @@ function linhaPix(amb: Ambiente, p: Pagamento, aberto = false, recarregar?: () =
 
 /* ================= carteira ================= */
 type Aba = "inicio" | "pix" | "lotes" | "reembolso" | "aparelhos";
+/** quanto sai de taxa num envio (os itens de um envio saem pela mesma conta). saldos: [nova, principal], atualizados */
+function taxaDoEnvio(me: any, valores: number[], saldos?: number[]) {
+    const cn = me.contaNova;
+    const tP = valores.reduce((t, v) => t + v + me.taxaPixCents, 0);
+    if (!cn) return { taxa: me.taxaPixCents * valores.length, total: tP, nova: false };
+    const s = saldos ?? [cn.saldoCents, cn.saldoPrincipalCents];
+    const tN = valores.reduce((t, v) => t + v + cn.taxaPixCents, 0);
+    const pequeno = valores.every(v => v * cn.taxaDepositoPct / 100 + cn.taxaPixCents < me.taxaPixCents);
+    const nova = pequeno && s[0] >= tN || !(s[1] >= tP) && s[0] >= tN;
+    if (nova) s[0] -= tN; else s[1] -= tP;
+    return nova ? { taxa: cn.taxaPixCents * valores.length, total: tN, nova } : { taxa: me.taxaPixCents * valores.length, total: tP, nova };
+}
+const centavos = (c: number) => `${String(Math.round(c * 10) / 10).replace(".", ",")} ${c === 1 ? "centavo" : "centavos"}`;
+
 const ABAS: [Aba, string][] = [["inicio", "Saldo"], ["pix", "Pix"], ["lotes", "Lotes"], ["reembolso", "Reembolsar"], ["aparelhos", "Aparelhos"]];
 
 export async function abrirCarteira(amb: Ambiente, op: { aba?: Aba; fila?: Fila | null; jogadores?: Partial<Destino>[]; valorCents?: number; } = {}) {
@@ -476,19 +491,28 @@ export async function abrirCarteira(amb: Ambiente, op: { aba?: Aba; fila?: Fila 
             valor.placeholder = "Valor, ex: 50,00";
             valor.inputMode = "decimal";
             const area = el("div");
+            // conta de Pix pequenos: escolhe para qual conta vai o depósito
+            const cn = me.contaNova;
+            const conta = el("select", "pmc-in");
+            if (cn) for (const [k, t] of [["principal", `Normal (taxa ${dinheiro(me.taxaDepositoCents)})`], ["nova", `Pix pequenos (taxa ${String(cn.taxaDepositoPct).replace(".", ",")}%)`]]) {
+                const o = el("option", "", t); o.value = k; conta.append(o);
+            }
             const depositar = botao("Depositar", "pmc-pri", b => ocupado(b, "Gerando Pix…", async () => {
                 const v = lerCentavos(valor.value);
                 if (!v) { area.replaceChildren(el("div", "pmc-erro", "Digite o valor, ex: 50,00")); return; }
-                try { deposito(await amb.api("POST", "/api/depositos", { valorCents: v }), area, atual); } catch (e) { area.replaceChildren(el("div", "pmc-erro", msgErro(e))); }
+                try { deposito(await amb.api("POST", "/api/depositos", { valorCents: v, ...(cn ? { conta: conta.value } : {}) }), area, atual); } catch (e) { area.replaceChildren(el("div", "pmc-erro", msgErro(e))); }
             }));
             valor.onkeydown = ev => { if (ev.key === "Enter" && !depositar.disabled) depositar.click(); };
             return el("div", "",
                 el("div", "pmc-saldo", dinheiro(me.saldoCents)),
                 el("div", "pmc-sub", me.emAndamento.quantidade ? `${me.emAndamento.quantidade} Pix saindo · ${dinheiro(me.emAndamento.cents)} reservados` : "disponível"),
                 (me.travado || me.motivoPausa) && el("div", "pmc-aviso", me.travado ? `Carteira travada: ${me.travado}` : `Pagamentos pausados: ${me.motivoPausa}`),
-                el("div", "pmc-linha pmc-dep", valor, depositar),
+                cn && el("div", "pmc-sub", `${dinheiro(cn.saldoPrincipalCents)} na conta normal · ${dinheiro(cn.saldoCents)} na de Pix pequenos`),
+                el("div", "pmc-linha pmc-dep", valor, cn ? conta : "", depositar),
                 el("div", "pmc-sub", `Taxa: ${dinheiro(me.taxaDepositoCents)} por depósito e ${dinheiro(me.taxaPixCents)} por Pix enviado.`),
+                cn && el("div", "pmc-sub", `Pix pequenos: ${String(cn.taxaDepositoPct).replace(".", ",")}% no depósito e ${dinheiro(cn.taxaPixCents)} por Pix. Pix abaixo de ${dinheiro(cn.pequenoAteCents)} saem por ela.`),
                 me.taxas && el("div", "pmc-sub", `Você já pagou de taxa: ${dinheiro(me.taxas.diaCents)} hoje, ${dinheiro(me.taxas.mesCents)} no mês e ${dinheiro(me.taxas.totalCents)} no total.`),
+                me.taxas?.mediaPorPixCents != null && el("div", "pmc-sub", `Média de ${centavos(me.taxas.mediaPorPixCents)} por Pix (${me.taxas.pixQuantidade} Pix).`),
                 area,
                 el("h3", "", "Extrato"),
                 ext.length ? el("div", "", ...ext.map((x: any) => el("div", "pmc-ext", el("div", "", x.descricao ?? x.tipo, el("div", "pmc-sub", quando(x.criado))), el("b", `pmc-num ${x.valor_cents > 0 ? "pmc-bom" : ""}`, dinheiro(x.valor_cents)))))
