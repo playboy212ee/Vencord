@@ -3354,8 +3354,46 @@ function podeIA(m: any): boolean {
     return !!canal?.guild_id && (ehFila(canal) || Object.keys(regrasIA).some(id => (ChannelStore.getChannel(id) as any)?.guild_id === canal.guild_id));
 }
 
+/* ================= fila de mediadores: avisa quando te tiram dela ================= */
+// botão direito na mensagem da fila (ex: "Fila Mediadores") -> Vigiar. Quando a mensagem muda e você some da lista, toca a sirene.
+const VIGIA_KEY = "PainelMediador_vigiaFila";
+interface VigiaFila { channelId: string; messageId: string; botId?: string; titulo?: string; estava: boolean; }
+let vigiaFila: VigiaFila | null = null;
+const tituloDa = (m: any) => String(m?.embeds?.[0]?.rawTitle ?? m?.embeds?.[0]?.title ?? "").trim();
+const estouNaLista = (m: any) => new RegExp(`<@!?${minhaConta()}>`).test(textoDoBot(m));
+const salvarVigia = () => DataStore.set(VIGIA_KEY, vigiaFila).catch(e => log("erro ao salvar vigia da fila", e));
+
+function vigiarFila(m: any) {
+    vigiaFila = { channelId: m.channel_id, messageId: m.id, botId: m.author?.id, titulo: tituloDa(m) || undefined, estava: estouNaLista(m) };
+    salvarVigia();
+    showToast({ text: vigiaFila.estava ? "Vigiando a fila: se te tirarem, toca a sirene" : "Vigiando a fila. Você ainda não está nela: avisa quando entrar e sair", variant: "success" });
+    log(`vigiando a fila de mediadores em #${(ChannelStore.getChannel(m.channel_id) as any)?.name ?? m.channel_id}`);
+}
+
+/** a mensagem da fila mudou (ou o bot mandou outra igual no mesmo canal) */
+function conferirVigia(m: any) {
+    const v = vigiaFila;
+    if (!v || m?.channel_id !== v.channelId) return;
+    const mesma = m.id === v.messageId || m.author?.bot && m.author?.id === v.botId && !!v.titulo && tituloDa(m) === v.titulo;
+    if (!mesma || !m.embeds) return;
+    const agora = estouNaLista(m);
+    if (m.id !== v.messageId) v.messageId = m.id; // o bot mandou a fila de novo
+    if (v.estava && !agora) {
+        sirene();
+        setTimeout(sirene, 3200);
+        const canal: any = ChannelStore.getChannel(v.channelId);
+        showToast({ text: `Te tiraram da fila de mediadores${canal ? ` (#${canal.name})` : ""}`, variant: "critical" });
+        try { new Notification("Te tiraram da fila", { body: canal ? `#${canal.name} · ${GuildStore.getGuild(canal.guild_id)?.name ?? ""}` : "Fila de mediadores" }); } catch { }
+        log("te tiraram da fila de mediadores");
+    }
+    if (v.estava !== agora) { v.estava = agora; salvarVigia(); }
+}
+
 const menuMensagem: NavContextMenuPatchCallback = (children, { message }: any) => {
     const canal: any = message && ChannelStore.getChannel(message.channel_id);
+    if (message?.author?.bot && message.embeds?.length) children.push(vigiaFila?.messageId === message.id
+        ? React.createElement(Menu.MenuItem, { id: "pm-vigia-fila", label: "Parar de vigiar esta fila", action: () => { vigiaFila = null; salvarVigia(); showToast({ text: "Parou de vigiar a fila", variant: "success" }); } })
+        : React.createElement(Menu.MenuItem, { id: "pm-vigia-fila", label: "Vigiar fila (sirene se me tirarem)", action: () => vigiarFila(message) }));
     if (canal && ehFila(canal)) children.push(
         React.createElement(Menu.MenuItem, { id: "pm-sala", key: "s", label: "Cobrar nova sala", action: () => clicarSala(canal) }),
         novaSala[canal.guild_id] && React.createElement(Menu.MenuItem, { id: "pm-sala-mudar", key: "m", label: "Mudar valor e chave da sala", action: () => clicarSala(canal, true) }));
@@ -3733,6 +3771,7 @@ export default definePlugin({
             servs = (await DataStore.get<typeof servs>(SERVS_KEY)) ?? {};
             novaSala = (await DataStore.get<typeof novaSala>(SALA_KEY)) ?? {};
             regrasIA = (await DataStore.get<typeof regrasIA>(REGRAS_KEY)) ?? {};
+            vigiaFila = (await DataStore.get<VigiaFila | null>(VIGIA_KEY)) ?? null;
             lidos = (await DataStore.get<Record<string, number>>(LIDOS_KEY)) ?? {};
             // versões antigas guardavam só o texto (string)
             const salvas = ((await DataStore.get<any[]>(RAPIDAS_KEY)) ?? [])
@@ -3828,6 +3867,7 @@ export default definePlugin({
     flux: {
         MESSAGE_CREATE: seguro("MESSAGE_CREATE", ({ message, optimistic }: any) => {
             if (!optimistic && message) seguro("chave da sala", mandarChaveDaSala)(message);
+            if (!optimistic && vigiaFila && message?.channel_id === vigiaFila.channelId) seguro("vigia da fila", conferirVigia)(message);
             if (optimistic || !message?.channel_id || ignorado((ChannelStore.getChannel(message.channel_id) as any)?.guild_id)) return;
             seguro("análise", processarAnalise)(message);
             seguro("fila", processarFila)(message);
@@ -3844,6 +3884,7 @@ export default definePlugin({
             if (channel?.guild_id && ehPagueAqui(channel)) setTimeout(() => alertaPagueAqui(ChannelStore.getChannel(channel.id) ?? channel), 500);
         }),
         MESSAGE_UPDATE: seguro("MESSAGE_UPDATE", ({ message }: any) => {
+            if (vigiaFila && message?.channel_id === vigiaFila.channelId) seguro("vigia da fila", conferirVigia)(message.embeds ? message : MessageStore.getMessage(message.channel_id, message.id));
             if (!message?.channel_id || (!message.embeds?.length && !message.components?.length) || ignorado((ChannelStore.getChannel(message.channel_id) as any)?.guild_id)) return;
             seguro("análise", processarAnalise)(message);
             // bot que edita a embed de pagamento (1/2 -> 2/2)
