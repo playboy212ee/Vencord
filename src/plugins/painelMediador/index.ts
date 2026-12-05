@@ -258,6 +258,11 @@ const settings = definePluginSettings({
         description: "Comando que o botão 'Setar vitória' responde",
         default: ".v"
     },
+    vitoriaPorOrg: {
+        type: OptionType.STRING,
+        description: "Comando de vitória diferente em algumas orgs. Ex: Quebrada=!v, Org Fish=.win (pedaço do nome do servidor ou o ID). As outras usam o comando acima",
+        default: ""
+    },
     conferirPrints: {
         type: OptionType.BOOLEAN,
         description: "Conferir o print do histórico: vitória, derrota ou print antigo (o próprio Windows lê, não usa IA)",
@@ -957,8 +962,23 @@ function lerCartao(m: any, f: Fila, canal: any): boolean {
     }
     return mudou;
 }
+/** comando de vitória dessa org ("Quebrada=!v" na configuração); as outras usam o padrão (.v) */
+function comandoVitoria(guildId?: string): string {
+    const padrao = (settings.store.textoVitoria || ".v").trim();
+    if (!guildId) return padrao;
+    const nome = String(GuildStore.getGuild(guildId)?.name ?? "").toLowerCase();
+    for (const par of String(settings.store.vitoriaPorOrg ?? "").split(/[,;\n]/)) {
+        const i = par.lastIndexOf("=");
+        const quem = par.slice(0, i).trim().toLowerCase(), cmd = par.slice(i + 1).trim();
+        if (i < 1 || !quem || !cmd) continue;
+        if (quem === guildId || nome.includes(quem)) return cmd;
+    }
+    return padrao;
+}
+
 function ehVitoria(m: any): boolean {
-    const cmd = (settings.store.textoVitoria || ".v").trim().toLowerCase(), dito = (m.content ?? "").trim().toLowerCase();
+    const guild = (ChannelStore.getChannel(m.channel_id) as any)?.guild_id ?? m.guild_id;
+    const cmd = comandoVitoria(guild).toLowerCase(), dito = (m.content ?? "").trim().toLowerCase();
     return dito === cmd || dito.startsWith(cmd + " ");
 }
 
@@ -2846,8 +2866,8 @@ const comandoDe = (r: Resposta, i: number) => r.cmd || String(i + 1);
 function trocarComando(channelId: string, msg: { content: string; }) {
     if (!settings.store.respostasRapidas || !settings.store.atalhosRespostas) return;
     const t = limparCmd(msg.content);
-    // o comando do bot (.v) nunca é trocado
-    if (!t || t === limparCmd(settings.store.textoVitoria)) return;
+    // o comando do bot (.v, ou o da org) nunca é trocado
+    if (!t || t === limparCmd(settings.store.textoVitoria) || t === limparCmd(comandoVitoria((ChannelStore.getChannel(channelId) as any)?.guild_id))) return;
     // comando escolhido por você ganha do número da posição
     const r = respostas.find(x => x.cmd === t) ?? respostas.find((_, i) => String(i + 1) === t);
     if (r && (ChannelStore.getChannel(channelId) as any)?.guild_id) msg.content = r.texto;
@@ -3113,7 +3133,7 @@ const BotaoRapidas: ChatBarButtonFactory = ({ channel, isMainChat }) => {
 function BotaoVitoria({ message }: { message: any; }) {
     const [estado, setEstado] = React.useState<"" | "enviando" | "ok" | "erro">("");
     const canal: any = ChannelStore.getChannel(message.channel_id);
-    const texto = settings.store.textoVitoria || ".v";
+    const texto = comandoVitoria(canal?.guild_id);
 
     const clicar = async () => {
         if (estado) return;
