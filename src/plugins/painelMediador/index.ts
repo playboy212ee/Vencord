@@ -25,7 +25,7 @@ import { definePluginSettings } from "@api/Settings";
 import { checkForUpdates, update } from "@utils/updater";
 import { insertTextIntoChatInputBox, sendMessage } from "@utils/discord";
 import definePlugin, { IconComponent, OptionType, PluginNative } from "@utils/types";
-import { abrirCarteira, type Ambiente, CARTEIRA_CSS, type CobrancaSala, configurarSala, confirmarPix, dinheiro, ErroApi, FINAIS, type FilaParaPagar, motivoDoPix, type Pagamento, pagarFilas, verPix } from "./carteiraJanela";
+import { abrirCarteira, type Ambiente, CARTEIRA_CSS, type CobrancaSala, configurarSala, configurarVitoria, confirmarPix, dinheiro, ErroApi, FINAIS, type FilaParaPagar, motivoDoPix, type Pagamento, pagarFilas, verPix } from "./carteiraJanela";
 import { conferirPrint, type Laudo } from "./prints";
 import { lerModo, type Modo, porEmojis, regraVale, semDados, semMencoes, TIPOS_REGRA, type TipoRegra } from "./regrasIA";
 import { diferencas, lerCobranca, lerRecebido, type Recebido, referencia } from "./recebidos";
@@ -260,7 +260,7 @@ const settings = definePluginSettings({
     },
     vitoriaPorOrg: {
         type: OptionType.STRING,
-        description: "Comando de vitória diferente em algumas orgs. Ex: Quebrada=!v, Org Fish=.win (pedaço do nome do servidor ou o ID). As outras usam o comando acima",
+        description: "Comando de vitória diferente em algumas orgs (mais fácil: botão direito no servidor → Trocar comando de vitória). Ex: Quebrada=!v, Org Fish=.win",
         default: ""
     },
     conferirPrints: {
@@ -975,6 +975,29 @@ function comandoVitoria(guildId?: string): string {
     }
     return padrao;
 }
+
+/** grava o comando dessa org (pelo ID); "" = volta ao padrão */
+function salvarVitoriaDaOrg(guildId: string, cmd: string) {
+    const nome = String(GuildStore.getGuild(guildId)?.name ?? "").toLowerCase();
+    // tira o que já valia para essa org (pelo ID ou por pedaço do nome)
+    const outros = String(settings.store.vitoriaPorOrg ?? "").split(/[,;\n]/).map(x => x.trim()).filter(par => {
+        const i = par.lastIndexOf("="), quem = par.slice(0, i).trim().toLowerCase();
+        return i >= 1 && quem && quem !== guildId && !nome.includes(quem);
+    });
+    const padrao = (settings.store.textoVitoria || ".v").trim();
+    if (cmd && cmd !== padrao) outros.push(`${guildId}=${cmd.replace(/[,;=]/g, "")}`);
+    settings.store.vitoriaPorOrg = outros.join(", ");
+    showToast({ text: `${GuildStore.getGuild(guildId)?.name ?? "Org"}: vitória com ${comandoVitoria(guildId)}`, variant: "success" });
+}
+
+const menuOrg: NavContextMenuPatchCallback = (children, { guild }: any) => {
+    if (!guild?.id) return;
+    const atual = comandoVitoria(guild.id), padrao = (settings.store.textoVitoria || ".v").trim();
+    children.push(React.createElement(Menu.MenuItem, {
+        id: "pm-vitoria-org", label: `Trocar comando de vitória (${atual})`,
+        action: () => configurarVitoria(guild.name, atual, padrao, cmd => salvarVitoriaDaOrg(guild.id, cmd))
+    }));
+};
 
 function ehVitoria(m: any): boolean {
     const guild = (ChannelStore.getChannel(m.channel_id) as any)?.guild_id ?? m.guild_id;
@@ -3649,6 +3672,8 @@ export default definePlugin({
         "user-profile-actions": menuGolpe,
         // botão direito no canal -> Regras da IA; na mensagem -> Responder com IA
         "channel-context": menuRegras,
+        // botão direito no servidor -> Trocar comando de vitória
+        "guild-context": menuOrg,
         "thread-context": menuRegras,
         "message": menuMensagem
     },

@@ -140,6 +140,20 @@ export function configurarSala(org: string, atual: CobrancaSala | undefined, ler
     valor.i.focus();
 }
 
+/* ================= comando de vitória de uma org ================= */
+/** salvar("") = volta a usar o padrão */
+export function configurarVitoria(org: string, atual: string, padrao: string, salvar: (cmd: string) => void) {
+    const j = janela("pmc-pequena");
+    const i = el("input", "pmc-in");
+    i.placeholder = padrao; i.value = atual === padrao ? "" : atual;
+    const ok = () => { j.fechar(); salvar(i.value.trim()); };
+    i.onkeydown = ev => { ev.stopPropagation(); if (ev.key === "Enter") ok(); if (ev.key === "Escape") j.fechar(); };
+    j.card.append(cabecalho("Comando de vitória", org, j.fechar),
+        el("label", "pmc-sala", el("span", "pmc-sub", `Comando nesta org (vazio = ${padrao}, o padrão)`), i),
+        el("div", "pmc-linha", botao("Usar o padrão", "pmc-sec", () => { j.fechar(); salvar(""); }), botao("Salvar", "pmc-pri", ok)));
+    i.focus();
+}
+
 /* ================= comprovante em imagem ================= */
 export async function gerarComprovante(p: Pagamento): Promise<File> {
     const cv: HTMLCanvasElement = await desenharComprovante(p, logo);
