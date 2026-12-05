@@ -112,6 +112,16 @@ const IC_X = `<svg viewBox="0 0 24 24" width="14" height="14"><path fill="none" 
 
 let popupQr: HTMLDivElement | null = null;
 
+/** desconto do botão "−10%": 10, 20 ou 30 (fica lembrado) */
+const PCTS = [10, 20, 30];
+let pctDesconto = (() => { try { const v = Number(localStorage.getItem("pm-qr-pct")); return PCTS.includes(v) ? v : 10; } catch { return 10; } })();
+
+/** tira pct% do valor ORIGINAL a cada clique: 10,00 -> 9,00 -> 8,00 (nunca abaixo de 0,01) */
+export function descontar(atual: number, original: number, pct: number): number {
+    const c = Math.round(atual * 100) - Math.round(original * pct);
+    return Math.max(1, c) / 100;
+}
+
 export function fecharQr() {
     if (!popupQr) return;
     const p = popupQr;
@@ -171,13 +181,37 @@ export function abrirJanelaQr(o: OpcoesQr) {
         c.onclick = fn;
         chips.append(c);
     };
-    const definir = (v: number | undefined) => { valor = v; input.value = v ? reais(v) : ""; gerar(); };
+    // valor de onde o desconto parte: muda quando você digita ou usa outro botão
+    let original: number | undefined;
+    const definir = (v: number | undefined, manterOriginal = false) => { valor = v; if (!manterOriginal) original = undefined; input.value = v ? reais(v) : ""; gerar(); };
     if (o.valorFila) chip(`Fila · ${reais(o.valorFila)}`, () => definir(o.valorFila), "pmq-chip-fila", "Voltar para o valor da fila");
     chip("−1", () => definir(Math.max(0, (valor ?? 0) - 1) || undefined));
     chip("+1", () => definir((valor ?? 0) + 1));
     chip("×2", () => definir(valor ? valor * 2 : undefined), "", "Dobro");
     chip("÷2", () => definir(valor ? Math.floor(Math.round(valor * 100) / 2) / 100 || undefined : undefined), "", "Metade (reembolso de cada jogador)");
     chip("Livre", () => definir(undefined), "", "QR sem valor: quem paga digita no app");
+    // −10%: cada clique tira mais 10% do valor de antes do primeiro clique
+    const menos = el("button", "pmq-chip pmq-chip-pct");
+    const rotMenos = () => { menos.textContent = `−${pctDesconto}%`; menos.title = `Tira ${pctDesconto}% do valor original a cada clique`; };
+    rotMenos();
+    menos.onclick = () => {
+        if (!valor) return;
+        original ??= valor;
+        definir(descontar(valor, original, pctDesconto), true);
+    };
+    const pcts = el("div", "pmq-pcts");
+    const desenharPcts = () => pcts.replaceChildren(...PCTS.map(p => {
+        const b = el("button", "pmq-pct" + (p === pctDesconto ? " pmq-pct-on" : ""), String(p));
+        b.title = `Desconto de ${p}%`;
+        b.onclick = () => {
+            pctDesconto = p;
+            try { localStorage.setItem("pm-qr-pct", String(p)); } catch { }
+            rotMenos(); desenharPcts();
+        };
+        return b;
+    }));
+    desenharPcts();
+    chips.append(menos, pcts);
 
     /* QR */
     const palco = el("div", "pmq-palco");
@@ -272,7 +306,7 @@ export function abrirJanelaQr(o: OpcoesQr) {
     let t: ReturnType<typeof setTimeout> | null = null;
     input.oninput = () => {
         if (t) clearTimeout(t);
-        t = setTimeout(() => { valor = lerValor(input.value); gerar(); }, 250);
+        t = setTimeout(() => { valor = lerValor(input.value); original = undefined; gerar(); }, 250);
     };
     input.onblur = () => { input.value = valor ? reais(valor) : ""; };
     input.onkeydown = ev => {
@@ -343,6 +377,13 @@ export const QR_CSS = `
   background: rgb(255 255 255 / .05); border: 1px solid rgb(255 255 255 / .08); transition: transform .08s, background .15s, border-color .15s; }
 .pmq-chip:hover { background: rgb(50 188 173 / .16); border-color: rgb(94 224 210 / .5); color: #fff; }
 .pmq-chip:active { transform: scale(.95); }
+.pmq-chip-pct { color: #ffcf8a; border-color: rgb(255 180 80 / .35); background: rgb(255 170 60 / .08); }
+.pmq-chip-pct:hover { background: rgb(255 170 60 / .18); border-color: rgb(255 190 100 / .6); }
+.pmq-pcts { display: inline-flex; border-radius: 99px; overflow: hidden; border: 1px solid rgb(255 255 255 / .08); }
+.pmq-pct { padding: 4px 8px; font-size: 11px; font-weight: 700; color: #8b9298; background: rgb(255 255 255 / .03); border: 0; cursor: pointer; font-family: inherit; }
+.pmq-pct + .pmq-pct { border-left: 1px solid rgb(255 255 255 / .08); }
+.pmq-pct:hover { color: #fff; }
+.pmq-pct-on { color: #1d1206; background: #ffcf8a; }
 .pmq-chip-fila { color: var(--pix2); border-color: rgb(94 224 210 / .35); background: rgb(50 188 173 / .1); }
 
 .pmq-palco { position: relative; display: flex; justify-content: center; padding: 10px; }
