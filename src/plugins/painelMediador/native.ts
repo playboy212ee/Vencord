@@ -4,7 +4,7 @@
  */
 
 import { DATA_DIR } from "@main/utils/constants";
-import { execFile } from "child_process";
+import { ChildProcess, execFile, spawn } from "child_process";
 import { randomUUID } from "crypto";
 import { BrowserWindow, IpcMainInvokeEvent, safeStorage, screen } from "electron";
 import { mkdir, readFile, unlink, writeFile } from "fs/promises";
@@ -182,7 +182,8 @@ async function ler(endereco: string, modo = "pix"): Promise<string[][]> {
 
 /* ---------- cada Meet em uma janela do Chrome, dividindo um monitor ---------- */
 // argumentos: link, x,y,largura,altura do monitor, janelas das análises abertas (ids), janela desse mesmo Meet (0 = nenhuma),
-// janelas de análises que já acabaram (minimiza), pasta do perfil do Chrome (0 = o normal)
+// janelas de análises que já acabaram (minimiza), pasta do perfil do Chrome (0 = o normal), processo do Discord.
+// Depois de dividir, fica vigiando: fechou uma janela, as outras se reorganizam (sai quando sobra uma ou o Discord fecha)
 const DIVIDIR = `$ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
@@ -208,6 +209,8 @@ public static class Jan {
   }
   public static void Por(long h, int x, int y, int w, int t) { ShowWindow(new IntPtr(h), 9); SetWindowPos(new IntPtr(h), IntPtr.Zero, x, y, w, t, 0x50); }
   public static void Minimizar(long h) { ShowWindow(new IntPtr(h), 6); }
+  [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+  public static bool Existe(long h) { return IsWindow(new IntPtr(h)); }
 }
 '@
 try { $null = [Jan]::SetProcessDpiAwarenessContext([IntPtr](-4)) } catch { }
@@ -226,8 +229,9 @@ if ($minhas -notcontains [long]$args[3]) {
         if ($nova) { $minhas += $nova; break }
     }
 }
-$n = $minhas.Count
-if ($n) {
+function Arrumar($lista) {
+    $n = $lista.Count
+    if (-not $n) { return }
     # até 3: lado a lado, todas do mesmo tamanho (em pé). 4 ou mais: grade, todas do mesmo tamanho
     if ($n -le 3) { $cols = $n } else { $cols = [int][Math]::Ceiling([Math]::Sqrt($n)) }
     $linhas = [int][Math]::Ceiling($n / $cols); $w = [int]($larg / $cols); $h = [int]($alt / $linhas)
@@ -235,16 +239,35 @@ if ($n) {
     foreach ($vez in 1, 2) {
         for ($i = 0; $i -lt $n; $i++) {
             $l = [int][Math]::Floor($i / $cols)
-            [Jan]::Por($minhas[$i], $x + ($i - $l * $cols) * $w - 7, $y + $l * $h, $w + 14, $h + 7)
+            [Jan]::Por($lista[$i], $x + ($i - $l * $cols) * $w - 7, $y + $l * $h, $w + 14, $h + 7)
         }
         if ($vez -eq 1) { Start-Sleep -Milliseconds 500 }
     }
 }
-$minhas -join ','
+Arrumar $minhas
+[Console]::Out.WriteLine(($minhas -join ',')); [Console]::Out.Flush()
+# vigia: fechou uma janela do Meet -> as que sobraram dividem o monitor de novo
+while ($minhas.Count -gt 1) {
+    Start-Sleep -Milliseconds 700
+    if (-not (Get-Process -Id ([int]$args[6]) -ErrorAction SilentlyContinue)) { break }
+    $vivas = @($minhas | Where-Object { [Jan]::Existe($_) })
+    if ($vivas.Count -ne $minhas.Count) {
+        $minhas = $vivas
+        Arrumar $minhas
+        [Console]::Out.WriteLine(($minhas -join ',') + ' '); [Console]::Out.Flush()
+    }
+}
 `;
 let abrindo: Promise<unknown> = Promise.resolve();
 let abertas: string[] = [];
 const doMeet: Record<string, string> = {}; // código do Meet -> janela
+let vigia: ChildProcess | null = null;        // o script que reorganiza quando uma janela fecha
+
+/** janelas que ainda existem: o Meet de janela fechada sai da lista */
+function janelasAgora(lista: string[]) {
+    abertas = lista;
+    for (const c of Object.keys(doMeet)) if (!lista.includes(doMeet[c])) delete doMeet[c];
+}
 
 /** nome do perfil do Chrome ("Virgilio") -> pasta ("Profile 1"); "" = o perfil normal */
 async function pastaDoPerfil(nome: string) {
@@ -275,9 +298,28 @@ export async function abrirMeet(ev: IpcMainInvokeEvent, link: string, monitor: n
         const script = join(DATA_DIR, "painel-dividir-meet.ps1");
         await mkdir(DATA_DIR, { recursive: true });
         await writeFile(script, DIVIDIR);
-        const saida = await new Promise<string | null>(ok => execFile(join(process.env.SystemRoot ?? "C:\\Windows", "System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
-            ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, `https://meet.google.com/${codigo}`, [a.x, a.y, a.width, a.height].join(), abertas.join() || "0", doMeet[codigo] ?? "0", velhas.join() || "0", pasta || "0"],
-            { windowsHide: true, timeout: 25_000, encoding: "utf8" }, (e, s) => ok(e ? null : s.trim())));
+        // o vigia antigo para: o novo script divide e passa a vigiar
+        try { vigia?.kill(); } catch { }
+        const p = spawn(join(process.env.SystemRoot ?? "C:\\Windows", "System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
+            ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, `https://meet.google.com/${codigo}`, [a.x, a.y, a.width, a.height].join(), abertas.join() || "0", doMeet[codigo] ?? "0", velhas.join() || "0", pasta || "0", String(process.pid)],
+            { windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+        vigia = p;
+        const saida = await new Promise<string | null>(ok => {
+            let resto = "", primeira = true;
+            const prazo = setTimeout(() => { if (primeira) { primeira = false; try { p.kill(); } catch { } ok(null); } }, 25_000);
+            p.stdout!.setEncoding("utf8");
+            p.stdout!.on("data", (d: string) => {
+                resto += d;
+                let i: number;
+                while ((i = resto.indexOf("\n")) >= 0) {
+                    const linha = resto.slice(0, i).trim(); resto = resto.slice(i + 1);
+                    if (primeira) { primeira = false; clearTimeout(prazo); ok(linha); }
+                    else if (vigia === p) janelasAgora(linha.split(",").filter(Boolean));
+                }
+            });
+            p.on("error", () => { if (primeira) { primeira = false; clearTimeout(prazo); ok(null); } });
+            p.on("exit", () => { if (vigia === p) vigia = null; if (primeira) { primeira = false; clearTimeout(prazo); ok(null); } });
+        });
         if (saida === null) return false;
         const novas = saida.split(",").filter(Boolean), nova = novas.find(h => !abertas.includes(h));
         if (nova) doMeet[codigo] = nova;
