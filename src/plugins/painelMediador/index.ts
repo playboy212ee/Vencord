@@ -3359,7 +3359,11 @@ function podeIA(m: any): boolean {
 const VIGIA_KEY = "PainelMediador_vigiaFila";
 interface VigiaFila { channelId: string; messageId: string; botId?: string; titulo?: string; estava: boolean; }
 let vigiaFila: VigiaFila | null = null;
-const tituloDa = (m: any) => String(m?.embeds?.[0]?.rawTitle ?? m?.embeds?.[0]?.title ?? "").trim();
+// a fila pode vir em embed ou nos componentes novos do Discord (caixa com texto, sem embed)
+const temCaixa = (m: any) => !!(m?.embeds?.length || m?.components?.length);
+const doApp = (m: any) => !!(m?.author?.bot || m?.application_id || m?.webhook_id);
+const tituloDa = (m: any) => String(m?.embeds?.[0]?.rawTitle ?? m?.embeds?.[0]?.title ?? "").trim()
+    || (textoDosComponentes(m?.components).join("\n").split("\n").map(l => l.replace(/^#+\s*/, "").replace(/[*_~`]/g, "").trim()).find(Boolean) ?? "").slice(0, 80);
 const estouNaLista = (m: any) => new RegExp(`<@!?${minhaConta()}>`).test(textoDoBot(m));
 const salvarVigia = () => DataStore.set(VIGIA_KEY, vigiaFila).catch(e => log("erro ao salvar vigia da fila", e));
 
@@ -3374,8 +3378,8 @@ function vigiarFila(m: any) {
 function conferirVigia(m: any) {
     const v = vigiaFila;
     if (!v || m?.channel_id !== v.channelId) return;
-    const mesma = m.id === v.messageId || m.author?.bot && m.author?.id === v.botId && !!v.titulo && tituloDa(m) === v.titulo;
-    if (!mesma || !m.embeds) return;
+    const mesma = m.id === v.messageId || doApp(m) && m.author?.id === v.botId && !!v.titulo && tituloDa(m) === v.titulo;
+    if (!mesma || !temCaixa(m)) return;
     const agora = estouNaLista(m);
     if (m.id !== v.messageId) v.messageId = m.id; // o bot mandou a fila de novo
     if (v.estava && !agora) {
@@ -3400,7 +3404,7 @@ const menuCanalVigia: NavContextMenuPatchCallback = (children, { channel }: any)
         id: "pm-vigia-canal", label: "Vigiar fila deste canal (sirene se me tirarem)",
         action: () => {
             const msgs: any[] = (MessageStore.getMessages(channel.id) as any)?.toArray?.() ?? [];
-            const doBot = msgs.filter(m => m.author?.bot && m.embeds?.length).reverse();
+            const doBot = msgs.filter(m => doApp(m) && temCaixa(m)).reverse();
             const m = doBot.find(estouNaLista) ?? doBot.find(x => /fila/i.test(tituloDa(x))) ?? doBot[0];
             if (m) vigiarFila(m);
             else showToast({ text: "Abra o canal primeiro (a mensagem da fila precisa aparecer na tela) e tente de novo", variant: "critical" });
@@ -3410,7 +3414,7 @@ const menuCanalVigia: NavContextMenuPatchCallback = (children, { channel }: any)
 
 const menuMensagem: NavContextMenuPatchCallback = (children, { message }: any) => {
     const canal: any = message && ChannelStore.getChannel(message.channel_id);
-    if (message?.author?.bot && message.embeds?.length) children.push(vigiaFila?.messageId === message.id
+    if (doApp(message) && temCaixa(message)) children.push(vigiaFila?.messageId === message.id
         ? React.createElement(Menu.MenuItem, { id: "pm-vigia-fila", label: "Parar de vigiar esta fila", action: () => { vigiaFila = null; salvarVigia(); showToast({ text: "Parou de vigiar a fila", variant: "success" }); } })
         : React.createElement(Menu.MenuItem, { id: "pm-vigia-fila", label: "Vigiar fila (sirene se me tirarem)", action: () => vigiarFila(message) }));
     if (canal && ehFila(canal)) children.push(
@@ -3903,7 +3907,7 @@ export default definePlugin({
             if (channel?.guild_id && ehPagueAqui(channel)) setTimeout(() => alertaPagueAqui(ChannelStore.getChannel(channel.id) ?? channel), 500);
         }),
         MESSAGE_UPDATE: seguro("MESSAGE_UPDATE", ({ message }: any) => {
-            if (vigiaFila && message?.channel_id === vigiaFila.channelId) seguro("vigia da fila", conferirVigia)(message.embeds ? message : MessageStore.getMessage(message.channel_id, message.id));
+            if (vigiaFila && message?.channel_id === vigiaFila.channelId) seguro("vigia da fila", conferirVigia)(temCaixa(message) ? message : MessageStore.getMessage(message.channel_id, message.id));
             if (!message?.channel_id || (!message.embeds?.length && !message.components?.length) || ignorado((ChannelStore.getChannel(message.channel_id) as any)?.guild_id)) return;
             seguro("análise", processarAnalise)(message);
             // bot que edita a embed de pagamento (1/2 -> 2/2)
