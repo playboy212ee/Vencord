@@ -181,7 +181,8 @@ async function ler(endereco: string, modo = "pix"): Promise<string[][]> {
 }
 
 /* ---------- cada Meet em uma janela do Chrome, dividindo um monitor ---------- */
-// argumentos: link, x,y,largura,altura do monitor, janelas já abertas (ids), janela desse mesmo Meet (0 = nenhuma)
+// argumentos: link, x,y,largura,altura do monitor, janelas das análises abertas (ids), janela desse mesmo Meet (0 = nenhuma),
+// janelas de análises que já acabaram (minimiza), pasta do perfil do Chrome (0 = o normal)
 const DIVIDIR = `$ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
@@ -206,14 +207,19 @@ public static class Jan {
     return l;
   }
   public static void Por(long h, int x, int y, int w, int t) { ShowWindow(new IntPtr(h), 9); SetWindowPos(new IntPtr(h), IntPtr.Zero, x, y, w, t, 0x50); }
+  public static void Minimizar(long h) { ShowWindow(new IntPtr(h), 6); }
 }
 '@
 try { $null = [Jan]::SetProcessDpiAwarenessContext([IntPtr](-4)) } catch { }
 $x, $y, $larg, $alt = $args[1].Split(',') | ForEach-Object { [int]$_ }
 $antes = [Jan]::Doc('chrome')
 $minhas = @($args[2].Split(',') | Where-Object { $_ -and $antes.Contains([long]$_) } | ForEach-Object { [long]$_ })
+# análise que já acabou: a janela sai da divisão
+foreach ($v in $args[4].Split(',')) { if ($v -and $antes.Contains([long]$v)) { [Jan]::Minimizar([long]$v) } }
 if ($minhas -notcontains [long]$args[3]) {
-    Start-Process chrome -ArgumentList '--new-window', $args[0]
+    $abrir = @('--new-window', $args[0])
+    if ($args[5] -and $args[5] -ne '0') { $abrir = @("--profile-directory=""$($args[5])""") + $abrir }
+    Start-Process chrome -ArgumentList $abrir
     for ($i = 0; $i -lt 50; $i++) {
         Start-Sleep -Milliseconds 200
         $nova = [Jan]::Doc('chrome') | Where-Object { -not $antes.Contains($_) } | Select-Object -First 1
@@ -222,13 +228,13 @@ if ($minhas -notcontains [long]$args[3]) {
 }
 $n = $minhas.Count
 if ($n) {
-    $cols = [int][Math]::Ceiling([Math]::Sqrt($n)); $linhas = [int][Math]::Ceiling($n / $cols)
+    # até 3: lado a lado, todas do mesmo tamanho (em pé). 4 ou mais: grade, todas do mesmo tamanho
+    if ($n -le 3) { $cols = $n } else { $cols = [int][Math]::Ceiling([Math]::Sqrt($n)) }
+    $linhas = [int][Math]::Ceiling($n / $cols); $w = [int]($larg / $cols); $h = [int]($alt / $linhas)
     # o Chrome volta ao tamanho antigo logo depois de abrir: arruma duas vezes
     foreach ($vez in 1, 2) {
         for ($i = 0; $i -lt $n; $i++) {
             $l = [int][Math]::Floor($i / $cols)
-            # a última linha ocupa a largura toda
-            $nesta = [Math]::Min($cols, $n - $l * $cols); $w = [int]($larg / $nesta); $h = [int]($alt / $linhas)
             [Jan]::Por($minhas[$i], $x + ($i - $l * $cols) * $w - 7, $y + $l * $h, $w + 14, $h + 7)
         }
         if ($vez -eq 1) { Start-Sleep -Milliseconds 500 }
@@ -240,8 +246,19 @@ let abrindo: Promise<unknown> = Promise.resolve();
 let abertas: string[] = [];
 const doMeet: Record<string, string> = {}; // código do Meet -> janela
 
-/** abre o Meet no Chrome e reparte todas as análises no mesmo monitor; false = não deu, abra do jeito normal */
-export async function abrirMeet(ev: IpcMainInvokeEvent, link: string, monitor: number): Promise<boolean> {
+/** nome do perfil do Chrome ("Virgilio") -> pasta ("Profile 1"); "" = o perfil normal */
+async function pastaDoPerfil(nome: string) {
+    nome = (nome ?? "").trim().toLowerCase();
+    if (!nome) return "";
+    try {
+        const estado = JSON.parse(await readFile(join(process.env.LOCALAPPDATA ?? "", "Google", "Chrome", "User Data", "Local State"), "utf-8"));
+        const achou = Object.entries<any>(estado?.profile?.info_cache ?? {}).find(([pasta, p]) => String(p?.name ?? "").trim().toLowerCase() === nome || pasta.toLowerCase() === nome);
+        return achou?.[0] ?? "";
+    } catch { return ""; }
+}
+
+/** abre o Meet no Chrome e reparte só as análises abertas no mesmo monitor; false = não deu, abra do jeito normal */
+export async function abrirMeet(ev: IpcMainInvokeEvent, link: string, monitor: number, ativos: string[] = [], perfil = ""): Promise<boolean> {
     const codigo = /^https:\/\/meet\.google\.com\/([a-z]{3}-[a-z]{4}-[a-z]{3})(?:[?#]|$)/.exec(link)?.[1];
     const telas = screen.getAllDisplays().sort((a, b) => a.bounds.x - b.bounds.x || a.bounds.y - b.bounds.y);
     if (process.platform !== "win32" || !codigo || telas.length < 2) return false;
@@ -249,11 +266,17 @@ export async function abrirMeet(ev: IpcMainInvokeEvent, link: string, monitor: n
     // 0 = o primeiro monitor em que o Discord não está
     const tela = telas[monitor - 1] ?? telas.find(t => t.id !== aqui)!, a = screen.dipToScreenRect(null, tela.workArea);
     const agora = async () => {
+        // só entram na divisão os Meets das análises que ainda estão abertas
+        const vivos = new Set([codigo, ...(Array.isArray(ativos) ? ativos : []).map(l => /[a-z]{3}-[a-z]{4}-[a-z]{3}/.exec(String(l))?.[0]).filter(Boolean)]);
+        const velhas: string[] = [];
+        for (const c of Object.keys(doMeet)) if (!vivos.has(c)) { velhas.push(doMeet[c]); delete doMeet[c]; }
+        abertas = abertas.filter(h => !velhas.includes(h) && Object.values(doMeet).includes(h));
+        const pasta = await pastaDoPerfil(perfil);
         const script = join(DATA_DIR, "painel-dividir-meet.ps1");
         await mkdir(DATA_DIR, { recursive: true });
         await writeFile(script, DIVIDIR);
         const saida = await new Promise<string | null>(ok => execFile(join(process.env.SystemRoot ?? "C:\\Windows", "System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
-            ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, `https://meet.google.com/${codigo}`, [a.x, a.y, a.width, a.height].join(), abertas.join() || "0", doMeet[codigo] ?? "0"],
+            ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, `https://meet.google.com/${codigo}`, [a.x, a.y, a.width, a.height].join(), abertas.join() || "0", doMeet[codigo] ?? "0", velhas.join() || "0", pasta || "0"],
             { windowsHide: true, timeout: 25_000, encoding: "utf8" }, (e, s) => ok(e ? null : s.trim())));
         if (saida === null) return false;
         const novas = saida.split(",").filter(Boolean), nova = novas.find(h => !abertas.includes(h));

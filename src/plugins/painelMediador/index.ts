@@ -185,11 +185,17 @@ const settings = definePluginSettings({
         description: "Análise: abrir cada Meet em uma janela do Chrome e dividir o monitor entre elas (precisa de 2 monitores ou mais)",
         default: true
     },
-    monitorMeet: {
+    monitorAnalise: {
         hidden: () => minhaConta() !== CONTA_MEET,
         type: OptionType.NUMBER,
         description: "Em qual monitor dividir os Meets, da esquerda para a direita (1, 2, 3). 0 = o primeiro em que o Discord não está",
-        default: 0
+        default: 3
+    },
+    perfilChrome: {
+        hidden: () => minhaConta() !== CONTA_MEET,
+        type: OptionType.STRING,
+        description: "Perfil do Chrome onde abrir os Meets (o nome que aparece no Chrome). Vazio = o perfil normal",
+        default: "Virgilio"
     },
 
     canaisNaoFila: {
@@ -865,7 +871,8 @@ function abrirLink(url: string) {
     if (d) return NavigationRouter.transitionTo(d[1]);
     const normal = () => VencordNative.native.openExternal(url);
     if (minhaConta() !== CONTA_MEET || !settings.store.dividirMeet || !/^https:\/\/meet\.google\.com\//.test(url) || !(Native as any)?.abrirMeet) return normal();
-    Native.abrirMeet(url, settings.store.monitorMeet || 0).then(ok => { if (!ok) normal(); }, e => { log("erro ao dividir o Meet", e); normal(); });
+    const ativos = analises.map(a => a.link ?? "").filter(l => /meet\.google\.com\//.test(l));
+    Native.abrirMeet(url, settings.store.monitorAnalise || 0, ativos, settings.store.perfilChrome ?? "").then(ok => { if (!ok) normal(); }, e => { log("erro ao dividir o Meet", e); normal(); });
 }
 
 function processarAnalise(message: any) {
