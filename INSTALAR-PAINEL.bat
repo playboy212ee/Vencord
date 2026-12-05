@@ -14,7 +14,7 @@ echo.
 echo  Isso vai:
 echo    1. Instalar Git e Node.js (se ainda nao tiver)
 echo    2. Baixar o painel em %PASTA%
-echo    3. Fechar o Discord, instalar e abrir de novo
+echo    3. Fechar o Discord ^(normal e PTB^), instalar e abrir de novo
 echo.
 echo  Depois disso as atualizacoes chegam sozinhas.
 echo.
@@ -77,11 +77,30 @@ rem ---------- 5. Instalar no Discord ----------
 echo.
 echo  [5/5] Fechando o Discord e instalando...
 taskkill /IM Discord.exe /F >nul 2>nul
+taskkill /IM DiscordPTB.exe /F >nul 2>nul
 timeout /t 3 /nobreak >nul
-call npx.cmd -y pnpm inject -branch stable || goto erro
+rem instala em cada Discord que existir no PC (normal e PTB). Se ja tiver o Vencord oficial, troca pelo do painel
+set "ACHOU="
+if exist "%LOCALAPPDATA%\Discord\Update.exe" (
+    set "ACHOU=1"
+    echo    - Discord normal
+    call npx.cmd -y pnpm inject -branch stable || call node scripts\runInstaller.mjs -- -repair -branch stable || goto erro
+)
+if exist "%LOCALAPPDATA%\DiscordPTB\Update.exe" (
+    set "ACHOU=1"
+    echo    - Discord PTB
+    call npx.cmd -y pnpm inject -branch ptb || call node scripts\runInstaller.mjs -- -repair -branch ptb || goto erro
+)
+if not defined ACHOU (
+    echo  Nao achei o Discord nem o Discord PTB instalados neste PC.
+    goto erro
+)
 
 if exist "%LOCALAPPDATA%\Discord\Update.exe" (
     start "" "%LOCALAPPDATA%\Discord\Update.exe" --processStart Discord.exe
+)
+if exist "%LOCALAPPDATA%\DiscordPTB\Update.exe" (
+    start "" "%LOCALAPPDATA%\DiscordPTB\Update.exe" --processStart DiscordPTB.exe
 )
 
 echo.
