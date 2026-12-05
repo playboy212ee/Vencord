@@ -2069,10 +2069,6 @@ const AVISO_TITULO: Record<TipoAviso, string> = {
     pagar: "Fila para pagar", analise: "Análise parada", bug: "Sala bugada",
     cancelar: "Pedido de cancelar", inativa: "Fila inativa", golpe: "Pessoa suspeita"
 };
-const AVISO_COR: Record<TipoAviso, string> = {
-    pix: "#8b5cf6",
-    pagar: "#23a55a", analise: "#f0b232", bug: "#e67e22", cancelar: "#c03537", inativa: "#949ba4", golpe: "#f23f43"
-};
 
 // aviso que você marcou como lido (id -> "desde" daquele aviso); volta se acontecer de novo
 let lidos: Record<string, number> = {};
@@ -2154,65 +2150,6 @@ function calcularAvisos(): Aviso[] {
         }
     }
     return out.sort((a, b) => a.desde - b.desde);
-}
-
-function caixasAvisos(avisos: Aviso[]): HTMLElement[] {
-    const grupos = new Map<TipoAviso, Aviso[]>();
-    for (const a of avisos) {
-        if (!grupos.has(a.tipo)) grupos.set(a.tipo, []);
-        grupos.get(a.tipo)!.push(a);
-    }
-    const out: HTMLElement[] = [];
-    for (const [tipo, lst] of grupos) {
-        const caixa = el("div", "pm-caixa pm-aviso");
-        caixa.style.setProperty("--pm-av", AVISO_COR[tipo]);
-        const topo = el("div", "pm-topo");
-        const titulo = el("span", "pm-av-titulo");
-        titulo.append(el("span", "pm-av-bola"), document.createTextNode(AVISO_TITULO[tipo]));
-        const dir = el("span", "pm-dir");
-        if (tipo === "pagar") dir.append(botaoPagarFilas());
-        dir.append(el("span", "pm-av-cont", String(lst.length)));
-        topo.append(titulo, dir);
-        topo.onclick = () => caixa.classList.toggle("pm-min");
-        const corpo = el("div", "pm-lista");
-        for (const a of lst) {
-            const item = el("div", "pm-av-item");
-            const txt = el("div", "pm-av-txt");
-            const nome = el("div", "pm-av-nome", a.titulo);
-            nome.onclick = () => irPara(a.guildId, a.channelId);
-            nome.title = `#${a.nomeCompleto ?? a.titulo}${a.servidor ? ` · ${a.servidor}` : ""}`;
-            txt.append(nome, el("div", a.tipo === "pix" ? "pm-av-sub pm-av-quebra" : "pm-av-sub", a.servidor ? `${a.servidor} · ${a.texto}` : a.texto));
-            const bts = el("div", "pm-av-bts");
-            const abrir = el("button", "pm-av-ir", "⇥");
-            abrir.title = "Ir para o canal";
-            abrir.onclick = () => irPara(a.guildId, a.channelId);
-            bts.append(abrir);
-            if (tipo === "pagar") {
-                const pago = el("button", "pm-av-pago", "Pago");
-                pago.title = "Marcar como pago";
-                pago.onclick = () => marcarPago(a.channelId);
-                bts.append(pago);
-            }
-            if (tipo === "analise" && a.link) {
-                const entrar = el("button", "pm-av-pago", "Entrar");
-                entrar.onclick = () => { abrirLink(a.link!); marcarEntrou(a.channelId); };
-                bts.append(entrar);
-            }
-            if (tipo === "pix") {
-                const ver = el("button", "pm-av-pago", "Ver");
-                ver.onclick = () => verPix(ambiente, a.id.slice(4)).catch(e => log("erro ao abrir Pix", e));
-                bts.append(ver);
-            }
-            const lido = el("button", "pm-av-lido", "Lido");
-            lido.onclick = () => marcarLido(a);
-            bts.append(lido);
-            item.append(txt, bts);
-            corpo.append(item);
-        }
-        caixa.append(topo, corpo);
-        out.push(caixa);
-    }
-    return out;
 }
 
 /* ---------- alerta de Pague aqui / renovação (meio da tela + sirene) ---------- */
@@ -2441,7 +2378,7 @@ let arrastou = false;
 function posicionar(pos: { x: number; y: number; } | null) {
     if (!raiz) return;
     if (!pos) { raiz.style.left = ""; raiz.style.top = ""; raiz.style.right = ""; return; }
-    const larg = raiz.offsetWidth || 250;
+    const larg = raiz.offsetWidth || 236;
     const x = Math.min(Math.max(0, pos.x), window.innerWidth - larg);
     const y = Math.min(Math.max(0, pos.y), window.innerHeight - 40);
     raiz.style.left = `${x}px`;
@@ -2452,7 +2389,7 @@ function posicionar(pos: { x: number; y: number; } | null) {
 function ligarArrasto(r: HTMLDivElement) {
     r.addEventListener("mousedown", ev => {
         const topo = (ev.target as HTMLElement).closest(".pm-topo");
-        if (!topo || ev.button !== 0 || (ev.target as HTMLElement).closest("button, .pm-logbt")) return;
+        if (!topo || ev.button !== 0 || (ev.target as HTMLElement).closest("button:not(.pm-aba), .pm-logbt")) return;
         const caixa = r.getBoundingClientRect();
         const dx = ev.clientX - caixa.left, dy = ev.clientY - caixa.top;
         const x0 = ev.clientX, y0 = ev.clientY;
@@ -2675,87 +2612,111 @@ function caixaTickets() {
     return caixa;
 }
 
+/* ---------- painel pequeno: abas Pagar, Telas e Avisos; os botões ficam só na linha aberta ---------- */
+type Aba = "pagar" | "telas" | "avisos";
+const ABAS: [Aba, string, string][] = [["pagar", "Pagar", "#46d98b"], ["telas", "Telas", "#a78bfa"], ["avisos", "Avisos", "#f6c453"]];
+interface LinhaPainel { id: string; valor: string; nome: string; min: number | null; dica?: string; texto?: string; ir(): void; botoes: [string, string, () => void][]; }
+let aba: Aba | undefined, linhaAberta = "", encolhido = false, mais = false, sigLinhas = "";
+
+const numeroCurto = (nome: string) => SO_VALOR_RE.test(nome.toLowerCase()) || SO_PAGAR_RE.test(nome) ? "" : numeroDaFila(nome);
+const juntar = (...t: (string | undefined)[]) => t.filter(Boolean).join(" · ");
+
+function linhasDoPainel(avisos: Aviso[]): Record<Aba, LinhaPainel[]> {
+    const pagar = filasParaPagar().map((x): LinhaPainel => {
+        const f = filas[x.fila.canal], canal: any = ChannelStore.getChannel(x.fila.canal), ganhou = x.opcoes[x.escolhido];
+        const fim = f.timer && !f.timer.parado ? fimDoPrazo(f) : Date.now();
+        return {
+            id: x.fila.canal, valor: x.valorCents ? reais(x.valorCents / 100) : "?", nome: juntar(numeroCurto(canal.name), ganhou?.jogadorNome) || nomeCurto(canal.name), min: fim <= Date.now() ? minDesde(fim) : null,
+            dica: juntar(nomeCurto(canal.name), GuildStore.getGuild(canal.guild_id)?.name), texto: x.avisos.filter(t => !t.startsWith("Ainda no prazo")).join(" · "), ir: () => irPara(canal.guild_id, canal.id),
+            botoes: [
+                // tudo certo: vai direto para a confirmação do Pix. Faltou algo: abre a janela de escolher
+                ["Pagar", "pm-pri pm-verde", () => (ganhou && x.valorCents && !x.avisos.length
+                    ? confirmarPix(ambiente, "PAGAR", x.fila, [{ jogadorId: ganhou.jogadorId, jogadorNome: ganhou.jogadorNome, chave: ganhou.chave, chaveTipo: ganhou.chaveTipo, valorCents: x.valorCents }])
+                    : pagarFilas(ambiente, [x])).catch(e => log("erro ao pagar", e))],
+                ["Já paguei", "", () => marcarPago(canal.id)]
+            ]
+        };
+    }).sort((a, b) => (b.min ?? -1) - (a.min ?? -1));
+    const telas = ordenadas().filter(a => (a.status ?? "pendente") === "pendente").map((a): LinhaPainel => {
+        const v = valorDaFila(a.channelId, a.canal), ir = () => irPara(a.guildId, a.channelId, a.messageId);
+        return {
+            id: a.channelId, valor: v ? reais(v) : "–", nome: juntar(numeroCurto(a.canal), a.pedidoPor ?? filas[a.channelId]?.jog?.join(" x ")) || nomeCurto(a.canal), min: minDesde(a.pedidaEm), ir,
+            dica: juntar(nomeCurto(a.canal), a.guildId && GuildStore.getGuild(a.guildId)?.name), texto: a.tela ? "Pediram tela, o meet ainda não foi criado" : juntar(/[a-z]{3}-[a-z]{4}-[a-z]{3}/.exec(a.link ?? "")?.[0], a.entrouEm ? `entrou às ${hora(a.entrouEm)}` : ""),
+            botoes: [
+                a.link ? [a.entrouEm ? "Voltar" : "Entrar", "pm-pri", () => { abrirLink(a.link!); marcarEntrou(a.channelId); }] : ["Abrir", "pm-pri", ir],
+                ["Ganhou", "", () => mudarStatus(a.channelId, "vencedor")], ["W.O.", "", () => mudarStatus(a.channelId, "wo")], ["SS", "", () => mudarStatus(a.channelId, "ss")], ["✕", "", () => concluir(a.channelId)]
+            ]
+        };
+    });
+    const outros = avisos.filter(a => a.tipo !== "pagar" && a.tipo !== "analise").map((a): LinhaPainel => {
+        const canal: any = ChannelStore.getChannel(a.channelId), v = valorDaFila(a.channelId, canal?.name), ir = () => irPara(a.guildId, a.channelId);
+        return {
+            id: a.id, valor: v ? reais(v) : "–", nome: AVISO_TITULO[a.tipo], min: minDesde(a.desde), dica: a.nomeCompleto ?? a.titulo, texto: a.tipo === "pix" ? `${a.titulo}. ${a.texto}` : a.texto, ir,
+            botoes: [a.tipo === "pix" ? ["Ver Pix", "pm-pri", () => verPix(ambiente, a.id.slice(4)).catch(e => log("erro ao abrir Pix", e))] : ["Abrir", "pm-pri", ir], ["Lido", "", () => marcarLido(a)]]
+        };
+    });
+    return { pagar, telas, avisos: outros };
+}
+const assinaturaLinhas = (l: Record<Aba, LinhaPainel[]>) => JSON.stringify(l);
+
+function caixaPainel(linhas: Record<Aba, LinhaPainel[]>): HTMLElement {
+    aba ??= ABAS.find(([k]) => linhas[k].length)?.[0];
+    const atual = aba ?? "telas", caixa = el("div", "pm-novo"), topo = el("div", "pm-topo pm-abas");
+    const bt = (txt: string, cls: string, fn: () => void, dica = "") => {
+        const b = el("button", cls, txt);
+        b.title = dica;
+        b.onclick = ev => { ev.stopPropagation(); fn(); };
+        return b;
+    };
+    for (const [k, nome, cor] of ABAS) {
+        const b = bt(nome, "pm-aba", () => { aba = k; linhaAberta = ""; encolhido = false; desenharPainel(); });
+        b.append(el("b", linhas[k].length ? "" : "pm-zero", String(linhas[k].length)));
+        b.style.setProperty("--c", cor);
+        b.setAttribute("aria-selected", String(k === atual && !encolhido));
+        topo.append(b);
+    }
+    topo.append(bt("⋯", "pm-mini", () => { mais = !mais; desenharPainel(); }, "Carteira, resumo e filas ativas"),
+        bt(encolhido ? "▾" : "▴", "pm-mini", () => { encolhido = !encolhido; desenharPainel(); }, encolhido ? "Mostrar a lista" : "Esconder a lista"));
+    caixa.append(topo);
+    if (mais) {
+        const l = el("div", "pm-mais"), copiar = bt("log", "", () => navigator.clipboard.writeText([`${TAG} ${navigator.userAgent}`, ...logs].join("\n")).then(
+            () => { copiar.textContent = "copiado"; setTimeout(() => { copiar.textContent = "log"; }, 1500); }, e => log("erro ao copiar log", e)), "Copiar log de erros");
+        l.append(bt("carteira", "", abrirMinhaCarteira, "Saldo, depósito, Pix e reembolso"), bt("resumo", "", abrirResumo, "Resumo do dia (Ctrl+Alt+R)"),
+            bt("pagar várias", "", () => pagarFilas(ambiente, filasParaPagar()).catch(e => log("erro ao pagar filas", e)), "Escolher filas e pagar com a carteira"), copiar);
+        caixa.append(l);
+    }
+    if (encolhido) return caixa;
+    const corpo = el("div", "pm-linhas"), lst = linhas[atual];
+    if (!lst.length) corpo.append(el("div", "pm-nada", { pagar: "Nenhuma fila para pagar", telas: "Nenhuma tela pendente", avisos: "Nenhum aviso" }[atual]));
+    const aberta = lst.find(x => x.id === linhaAberta) ?? lst[0];
+    for (const x of lst) {
+        const item = el("div", x === aberta ? "pm-ln-aberta" : "");
+        item.style.setProperty("--c", x.min == null ? "#aea4c4" : x.min >= 8 ? "#ff7b7b" : x.min >= 4 ? "#f6c453" : "#46d98b");
+        const l = bt("", "pm-ln", () => { linhaAberta = x.id; x.ir(); desenharPainel(); }, juntar("Ir para a fila", x.dica));
+        l.append(el("b", "", x.valor), el("span", "", x.nome), el("i", "", x.min == null ? "no prazo" : `${x.min} min`));
+        item.append(l);
+        if (x === aberta) {
+            if (x.texto) item.append(el("div", "pm-ln-txt", x.texto));
+            const acoes = el("div", "pm-acoes");
+            for (const [t, cls, fn] of x.botoes) acoes.append(bt(t, cls, fn, t === "✕" ? "Tirar da lista" : ""));
+            item.append(acoes);
+        }
+        corpo.append(item);
+    }
+    caixa.append(corpo);
+    return caixa;
+}
+
 const desenharPainel = seguro("desenharPainel", () => {
     if (!raiz) return;
-    const ord = ordenadas().filter(a => (a.status ?? "pendente") === "pendente");
-    const caixa = el("div", "pm-caixa");
-
-    const topo = el("div", "pm-topo");
-    const logBt = el("span", "pm-logbt", "log");
-    logBt.title = "Copiar log de erros";
-    logBt.onclick = ev => {
-        ev.stopPropagation();
-        navigator.clipboard.writeText([`${TAG} ${navigator.userAgent}`, ...logs].join("\n")).then(
-            () => { logBt.textContent = "ok!"; setTimeout(() => logBt.textContent = "log", 1500); },
-            e => log("erro ao copiar log", e)
-        );
-    };
-    const resumoBt = el("span", "pm-logbt", "resumo");
-    resumoBt.title = "Resumo do dia (Ctrl+Alt+R)";
-    resumoBt.onclick = ev => { ev.stopPropagation(); abrirResumo(); };
-    const dir = el("span", "pm-dir");
-    const cartBt = el("span", "pm-logbt", "carteira");
-    cartBt.title = "Saldo, depósito, Pix e reembolso";
-    cartBt.onclick = ev => { ev.stopPropagation(); abrirMinhaCarteira(); };
-    dir.append(cartBt, resumoBt, logBt, el("span", "pm-cont", String(ord.length)));
-    topo.append(el("span", undefined, "● Análises"), dir);
-    topo.onclick = () => caixa.classList.toggle("pm-min");
-    caixa.append(topo);
-
-    const corpo = el("div", "pm-lista");
-    if (!ord.length) corpo.append(el("div", "pm-vazio", "Nenhuma análise pendente"));
-    ord.forEach((a, i) => {
-        const item = el("div", a.entrouEm ? "pm-item pm-item-call" : "pm-item");
-        const cima = el("div", "pm-cima");
-        const nomeLimpo = a.canal.replace(/[^\p{L}\p{N}\s\-_.,]/gu, "").trim() || a.canal;
-        const valor = el("span", "pm-valor", `${a.tela && (a.status ?? "pendente") === "pendente" ? "⚠\uFE0E TELA " : `${i + 1}º `} ${nomeLimpo}`);
-        valor.title = `Ir para #${a.canal}`;
-        valor.onclick = () => irPara(a.guildId, a.channelId, a.messageId);
-        const x = el("span", "pm-x", "✕");
-        x.title = "Tirar da fila";
-        x.onclick = () => concluir(a.channelId);
-        cima.append(valor);
-        // código do meet (abc-defg-hij); clique copia
-        const cod = a.link?.match(/meet\.google\.com\/([a-z]{3,4}-[a-z]{4}-[a-z]{3,4})/i)?.[1];
-        if (cod) {
-            const c = el("span", "pm-meet", cod);
-            c.title = "Copiar código do meet";
-            c.onclick = () => {
-                navigator.clipboard.writeText(cod).then(() => {
-                    c.textContent = "copiado!";
-                    setTimeout(() => { c.textContent = cod; }, 1200);
-                }, e => log("erro ao copiar código do meet", e));
-            };
-            cima.append(c);
-        }
-        cima.append(el("span", "pm-hora", hora(a.pedidaEm)), x);
-
-        const bts = el("div", "pm-bts");
-        const entrar = el("button", a.entrouEm ? "pm-entrar pm-entrou" : "pm-entrar",
-            !a.link ? "Sem link" : a.entrouEm ? "✓ Na call" : "Entrar");
-        if (a.link) {
-            entrar.title = a.entrouEm ? `Você entrou às ${hora(a.entrouEm)} — clique para entrar de novo` : "Entrar na call";
-            entrar.onclick = () => { abrirLink(a.link!); marcarEntrou(a.channelId); };
-        }
-        else entrar.disabled = true;
-        const ss = el("button", undefined, "SS");
-        ss.onclick = () => mudarStatus(a.channelId, "ss");
-        const venc = el("button", undefined, "Vencedor");
-        venc.onclick = () => mudarStatus(a.channelId, "vencedor");
-        const wo = el("button", undefined, "W.O.");
-        wo.onclick = () => mudarStatus(a.channelId, "wo");
-        bts.append(entrar, wo, venc, ss);
-
-        item.append(cima, bts);
-        corpo.append(item);
-    });
-    caixa.append(corpo);
-
-    const avisos = calcularAvisos();
+    const avisos = calcularAvisos(), linhas = linhasDoPainel(avisos), rolagem = raiz.querySelector(".pm-linhas")?.scrollTop ?? 0;
     sigAvisos = assinaturaAvisos(avisos);
     sigAtivas = assinaturaAtivas();
-    raiz.replaceChildren(...(versaoNova ? [caixaAtualizar()] : []), ...caixasAvisos(avisos), ...(semLogin && settings.store.sincronizar && !semLoginOculto.includes(contaPainel) ? [caixaConectar()] : []),
-        ...(sigAtivas ? [caixaAtivas()] : []), caixa);
+    sigLinhas = assinaturaLinhas(linhas);
+    raiz.replaceChildren(...(versaoNova ? [caixaAtualizar()] : []), ...(semLogin && settings.store.sincronizar && !semLoginOculto.includes(contaPainel) ? [caixaConectar()] : []),
+        caixaPainel(linhas), ...(mais && sigAtivas ? [caixaAtivas()] : []));
+    const corpo = raiz.querySelector(".pm-linhas");
+    if (corpo) corpo.scrollTop = rolagem;
     if (settings.store.tickets && tickets.length) raiz.append(caixaTickets());
     if (settings.store.respostasRapidas && respostasFixas) raiz.append(caixaRespostas());
 });
@@ -3382,8 +3343,23 @@ function PrintConferido({ message }: { message: any; }) {
 
 /* ================= CSS ================= */
 const CSS = `
-#pm-raiz { position: fixed; top: 80px; right: 20px; z-index: 9999; width: 250px; display: flex; flex-direction: column; gap: 8px; font-family: var(--font-primary, sans-serif); }
-.pm-caixa { background: #111214f0; border: 1px solid #5865f2; border-radius: 10px; padding: 8px 9px; color: #fff; box-shadow: 0 4px 20px #0008; }
+#pm-raiz { position: fixed; top: 80px; right: 20px; z-index: 9999; width: 236px; display: flex; flex-direction: column; gap: 8px; font-family: var(--font-primary, sans-serif); }
+.pm-novo, .pm-caixa { background: #1c1729; color: #f4f1fa; border-radius: 12px; box-shadow: 0 6px 20px #0007; }
+.pm-caixa { padding: 8px 10px; }
+.pm-novo { overflow: hidden; font-size: 12.5px; line-height: 1.3; }
+.pm-novo button { font: inherit; color: inherit; cursor: pointer; border: 0; background: none; padding: 0; }
+.pm-novo .pm-abas { padding: 4px 4px 0; margin: 0; align-items: stretch; font-weight: 600; font-size: inherit; }
+.pm-novo .pm-aba { flex: 1; border-radius: 8px 8px 0 0; padding: 6px 2px; color: #aea4c4; cursor: inherit; } .pm-novo .pm-aba[aria-selected=true] { background: #272038; color: #fff; }
+.pm-aba b { color: var(--c); margin-left: 3px; } .pm-aba .pm-zero { color: #6c6185; }
+.pm-novo .pm-mini { width: 19px; color: #aea4c4; } .pm-novo .pm-mini:hover { color: #fff; }
+.pm-mais { display: flex; justify-content: space-between; background: #272038; padding: 6px 12px 2px; font-size: 11.5px; color: #c9b8ff; } .pm-novo .pm-mais button:hover { color: #fff; }
+.pm-linhas { background: #272038; padding: 4px; max-height: 260px; overflow-y: auto; scrollbar-width: thin; }
+.pm-novo .pm-ln { width: 100%; display: grid; grid-template-columns: 38px minmax(0, 1fr) auto; gap: 8px; align-items: center; text-align: left; padding: 6px 8px; border-radius: 7px; } .pm-novo .pm-ln:hover { background: #ffffff0a; }
+.pm-ln b { font-variant-numeric: tabular-nums; } .pm-ln span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .pm-ln i { font-style: normal; color: var(--c); }
+.pm-ln-aberta { background: #382f4f; border-radius: 8px; margin: 2px 0; padding-bottom: 7px; } .pm-ln-txt { padding: 0 8px 6px; font-size: 11.5px; color: #c3bad6; overflow-wrap: anywhere; }
+.pm-acoes { display: flex; gap: 4px; padding: 0 7px; } .pm-novo .pm-acoes button { background: #4b4067; border-radius: 6px; padding: 5px 6px; font-weight: 600; white-space: nowrap; } .pm-novo .pm-acoes button:hover { background: #5b4e7c; }
+.pm-novo .pm-acoes .pm-pri { flex: 1; background: #a78bfa; color: #1b1230; } .pm-novo .pm-acoes .pm-pri:hover { background: #bba6fb; } .pm-novo .pm-acoes .pm-verde { background: #46d98b; color: #05210f; } .pm-novo .pm-acoes .pm-verde:hover { background: #6be5a4; }
+.pm-nada { padding: 12px; text-align: center; color: #aea4c4; }
 .pm-topo { display: flex; justify-content: space-between; align-items: center; font-weight: 700; font-size: 13px; margin-bottom: 6px; cursor: grab; user-select: none; }
 .pm-arrastando, .pm-arrastando * { cursor: grabbing !important; }
 .pm-arrastando { opacity: .85; }
@@ -3396,19 +3372,9 @@ const CSS = `
 .pm-cima { display: flex; align-items: center; gap: 6px; }
 .pm-valor { font-weight: 800; font-size: 14px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .pm-valor:hover { text-decoration: underline; }
-.pm-canal { font-size: 10px; color: #949ba4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.pm-meet { font-size: 10px; font-family: monospace; color: #b5bac1; background: #2b2d31; border-radius: 4px; padding: 1px 5px; cursor: pointer; white-space: nowrap; flex-shrink: 0; }
-.pm-meet:hover { color: #fff; background: #3f4147; }
 .pm-hora { font-size: 10px; flex-shrink: 0; color: #80848e; margin-left: auto; }
 .pm-x { font-size: 10px; color: #6d6f78; cursor: pointer; padding: 0 2px; }
 .pm-x:hover { color: #f23f43; }
-.pm-bts { display: flex; gap: 4px; margin-top: 5px; }
-.pm-bts button { background: #2b2d31; color: #fff; border: 1px solid #3f4147; border-radius: 6px; padding: 3px 5px; white-space: nowrap; cursor: pointer; font-size: 11px; font-weight: 600; }
-.pm-bts button:hover:not(:disabled) { filter: brightness(1.25); }
-.pm-bts button:disabled { opacity: .45; cursor: default; }
-.pm-bts .pm-entrar { flex: 1; background: #3c45a5; border-color: #5865f2; }
-.pm-item-call { border-left-color: #23a55a; }
-.pm-bts .pm-entrou { background: #1f5c3a; border-color: #23a55a; }
 .pm-vazio { font-size: 12px; color: #80848e; margin-bottom: 6px; }
 .pm-min .pm-lista { display: none; }
 .pm-conectar { display: flex; align-items: center; gap: 8px; font-size: 12px; }
@@ -3485,22 +3451,10 @@ const CSS = `
 .pm-res-lista { scrollbar-width: thin; scrollbar-color: #4e5058 transparent; }
 .pm-res-sep { font-size: 10px; color: #949ba4; text-transform: uppercase; margin: 6px 0 2px; }
 /* ---- avisos ---- */
-.pm-aviso { --pm-av: #23a55a; border-color: #2b2d31; background: #0b0c0ef5; }
-.pm-av-titulo { display: flex; align-items: center; gap: 7px; color: #f2f3f5 !important; }
-.pm-av-bola { width: 8px; height: 8px; border-radius: 50%; background: var(--pm-av); box-shadow: 0 0 8px var(--pm-av); }
-.pm-av-cont { background: #2b2d31; border-radius: 99px; padding: 0 7px; font-size: 11px; }
-.pm-av-item { display: flex; align-items: center; gap: 8px; background: #111214; border: 1px solid #1e1f22; border-left: 3px solid var(--pm-av);
-  border-radius: 9px; padding: 7px 8px; margin-bottom: 5px; }
-.pm-av-txt { flex: 1; min-width: 0; }
-.pm-av-nome { font-weight: 800; font-size: 13px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.pm-av-nome:hover { text-decoration: underline; }
-.pm-av-sub.pm-av-quebra { white-space: normal; }
-.pm-av-sub { font-size: 10px; color: #80848e; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pm-av-bts { display: flex; gap: 4px; flex-shrink: 0; }
 .pm-av-bts button { background: transparent; color: #dbdee1; border: 1px solid #3f4147; border-radius: 7px; padding: 3px 7px;
   font-size: 11px; font-weight: 700; cursor: pointer; }
 .pm-av-bts button:hover { border-color: #949ba4; color: #fff; }
-.pm-av-bts .pm-av-ir { border-color: #dbdee1; font-size: 12px; padding: 2px 8px; }
 .pm-av-bts .pm-av-pago { color: #23a55a; border-color: #23a55a; }
 .pm-av-bts .pm-av-pago:hover { background: #23a55a22; color: #23a55a; }
 /* ---- alerta pague aqui ---- */
@@ -3755,7 +3709,8 @@ export default definePlugin({
         relogio = setInterval(seguro("relógio", () => {
             if (temTimerAtivo() || Object.keys(filas).length) agendarMarcacao();
             // avisos mudaram (prazo acabou, minutos passaram...)? redesenha o painel
-            if (assinaturaAvisos(calcularAvisos()) !== sigAvisos || assinaturaAtivas() !== sigAtivas) desenharPainel();
+            const av = calcularAvisos();
+            if (assinaturaAvisos(av) !== sigAvisos || assinaturaAtivas() !== sigAtivas || assinaturaLinhas(linhasDoPainel(av)) !== sigLinhas) desenharPainel();
         }), 1000);
 
         log(`iniciado: ${analises.length} análise(s), ${tickets.length} ticket(s), ${Object.keys(filas).length} fila(s)`);
