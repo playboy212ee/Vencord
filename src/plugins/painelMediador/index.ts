@@ -1541,7 +1541,7 @@ function abrirMinhaCarteira() {
     abrirCarteira(ambiente, { fila, jogadores, valorCents: valor && Math.round(valor * 100) }).catch(e => log("erro na carteira", e));
 }
 
-interface Etiqueta { k: string; txt: string; cls: string; dica?: string; }
+interface Etiqueta { k: string; txt: string; cls: string; dica?: string; resta?: number; } // resta = % do prazo que falta
 
 const CURTAS: [string, string][] = [
     ["DÚVIDA", "DUV"], ["RECRIAR", "REC"], ["ROUND", "RND"], ["REEMBOLSANDO", "REE…"], ["REEMBOLSADO ✓", "REE ✓"], ["REEMBOLSO", "REE"], ["ANÁLISE", "AN"], ["VENCEDOR", "VENC"], ["PAGAR EM ", ""], ["PAGANDO", "PAG…"], ["PAGO ✓", "✓"], ["PIX ", ""], ["EM JOGO", "JOGO"], ["⚠ GOLPE?", "GOLPE"], ["⚠ HACK?", "HACK"]
@@ -1588,7 +1588,7 @@ function etiquetasDoCanal(id: string): Etiqueta[] {
             const resta = fimDoPrazo(f) - Date.now();
             const dica = f.timer.motivo + (f.timer.liberado ? " · RV de quem perdeu: pode pagar" : "");
             out.push(resta > 0
-                ? { k: "timer", txt: `PAGAR EM ${mmss(resta)}`, cls: "pm-tag-timer", dica }
+                ? { k: "timer", txt: `PAGAR EM ${mmss(resta)}`, cls: "pm-tag-timer", dica, resta: Math.min(100, resta / ((s.tempoPagar || 3) * 600)) }
                 : { k: "timer", txt: "PAGAR", cls: "pm-tag-pagar", dica });
         }
         if (f.pix && s.tagPix) out.push({ k: "pix", txt: `PIX ${f.pix}`, cls: "pm-tag-pix" });
@@ -2416,7 +2416,7 @@ function aplicarCores() {
     const s = settings.store;
     const fundo = (cls: string, c: string | undefined, p: string) => {
         const cor = corValida(c, p);
-        return `.pm-tag.${cls} { background: ${cor}; color: ${textoPara(cor)}; }`;
+        return `.pm-tag.${cls} { --e: ${cor}; --t: ${textoPara(cor)}; }`;
     };
     const alerta = corValida(s.corAlerta, "#f23f43");
     const timer = corValida(s.corTimer, "#f0b232");
@@ -2430,8 +2430,8 @@ function aplicarCores() {
         fundo("pm-tag-recriar", s.corRecriar, "#e67e22"),
         fundo("pm-tag-round", s.corRound, "#9b59b6"),
         fundo("pm-tag-alerta", s.corAlerta, "#f23f43"),
-        `.pm-tag.pm-tag-timer { color: ${timer}; border-color: ${timer}; }`,
-        `.pm-tag.pm-tag-golpe { color: ${alerta}; border-color: ${alerta}; }`
+        `.pm-tag.pm-tag-timer { --e: ${timer}; }`,
+        `.pm-tag.pm-tag-golpe { --e: ${alerta}; --t: ${textoPara(alerta)}; }`
     ].join("\n");
 }
 
@@ -2792,6 +2792,7 @@ const marcarCanais = seguro("marcarCanais", () => {
         box.dataset.sig = assinatura;
         box.replaceChildren(...tags.map(t => {
             const s = el("span", `pm-tag ${t.cls}`, t.txt);
+            if (t.resta != null) s.style.setProperty("--p", `${t.resta}%`);
             if (!t.k.startsWith("st-")) {
                 // clique normal abre o canal; botão direito apaga a etiqueta
                 s.title = (t.dica ? t.dica + " · " : "") + "Botão direito para apagar";
@@ -3428,27 +3429,18 @@ const CSS = `
 
 .pm-tag-linha { display: flex !important; align-items: center; min-width: 0; }
 .pm-tags { display: inline-flex; gap: 3px; margin-left: 6px; flex-shrink: 0; align-self: center; }
-.pm-tag { background: #f0b232; color: #000; font-size: 9px; font-weight: 800; line-height: 14px; border-radius: 99px;
-  padding: 0 6px; border: 1px solid #000; white-space: nowrap; cursor: pointer; }
-.pm-tag-pendente { cursor: default; }
-.pm-tag-ss { background: #f23f43; color: #fff; cursor: default; }
-.pm-tag-vencedor { background: #23a55a; color: #fff; cursor: default; }
-.pm-tag-troco { background: #0fb5ae; color: #001f1e; }
-.pm-tag-jogo { background: #16324f; color: #9ccfff; cursor: default; }
-.pm-tag-tela { background: #111; color: #ffd60a; border-color: #ffd60a; cursor: default; }
-.pm-tag-wo { background: #5865f2; color: #fff; cursor: default; }
-.pm-tag-aqui { background: #fff; color: #111; cursor: default; padding: 0 5px; }
-.pm-tag-timer { background: #1e1f22; color: #f0b232; border-color: #f0b232; }
-.pm-tag-pagar { background: #23a55a; color: #fff; }
-.pm-tag-pago { background: #2b2d31; color: #b5bac1; border-color: #4e5058; }
-.pm-tag-pix { background: #00a8fc; color: #000; }
-.pm-tag-pagando { background: #7c3aed; color: #fff; border-color: #a78bfa; animation: pm-pisca 1.2s infinite; }
-.pm-tag-reembolso { background: #c03537; color: #fff; }
-.pm-tag-duvida { background: #5865f2; color: #fff; }
-.pm-tag-rv { background: #3ba55c; color: #fff; }
-.pm-tag-recriar { background: #e67e22; color: #fff; }
-.pm-tag-golpe { background: #000; color: #f23f43; border-color: #f23f43; }
-.pm-tag-alerta { background: #f23f43; color: #fff; padding: 0 5px; animation: pm-pisca 1s infinite; }
+.pm-tag { --e: #f0b232; background: color-mix(in srgb, var(--e) 26%, #15131b); color: color-mix(in srgb, var(--e) 40%, #fff); border: 1px solid color-mix(in srgb, var(--e) 80%, #15131b);
+  border-radius: 6px; padding: 0 6px; font-size: 9.5px; font-weight: 700; line-height: 15px; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; }
+.pm-tag-pendente, .pm-tag-ss, .pm-tag-vencedor, .pm-tag-wo, .pm-tag-jogo, .pm-tag-tela, .pm-tag-aqui { cursor: default; }
+.pm-tag-ss { --e: #f23f43; } .pm-tag-vencedor { --e: #23a55a; } .pm-tag-wo { --e: #7d8bff; } .pm-tag-jogo { --e: #4b93d1; } .pm-tag-tela { --e: #ffd60a; }
+.pm-tag-troco { --e: #14c8c0; } .pm-tag-pix { --e: #00a8fc; } .pm-tag-duvida { --e: #5865f2; } .pm-tag-reembolso { --e: #d9474a; } .pm-tag-rv { --e: #3ba55c; } .pm-tag-recriar { --e: #e67e22; } .pm-tag-round { --e: #9b59b6; }
+.pm-tag-pago { --e: #7b7f89; } .pm-tag-pagando { --e: #8b5cf6; animation: pm-pisca 1.2s infinite; }
+/* prazo: a linha embaixo vai acabando junto com o tempo */
+.pm-tag-timer { background: linear-gradient(var(--e), var(--e)) 0 100% / var(--p, 100%) 2px no-repeat, color-mix(in srgb, var(--e) 20%, #15131b); }
+/* o que precisa de você agora é cheio e aceso */
+.pm-tag-pagar { --e: #23a55a; --t: #fff; } .pm-tag-golpe { --e: #f23f43; --t: #fff; } .pm-tag-alerta { --e: #f23f43; --t: #fff; } .pm-tag-aqui { --e: #fff; --t: #15131b; }
+.pm-tag-pagar, .pm-tag-golpe, .pm-tag-alerta, .pm-tag-aqui { background: var(--e); color: var(--t); border-color: var(--e); box-shadow: 0 0 8px color-mix(in srgb, var(--e) 55%, transparent); }
+.pm-tag-alerta { padding: 0 6px; animation: pm-pisca 1s infinite; }
 @keyframes pm-pisca { 50% { opacity: .55; } }
 
 .pm-vitoria { display: inline-block; width: auto !important; max-width: max-content; align-self: flex-start; justify-self: start;
