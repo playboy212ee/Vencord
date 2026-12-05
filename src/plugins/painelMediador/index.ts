@@ -868,8 +868,11 @@ function abrirLink(url: string) {
 }
 
 function processarAnalise(message: any) {
-    if (settings.store.somenteBot && !ehDoBot(message.author)) return;
     const texto = textoDaMensagem(message).toLowerCase();
+    // "call criada" e link do meet mandado por qualquer bot, ou por você, sempre contam: cada org tem o seu bot
+    const ehCall = message.author?.bot && /call\s+(j[aá]\s+)?criada/.test(texto)
+        || (message.author?.bot || message.author?.id === minhaConta()) && linksDaMensagem(message).some(l => /meet\.google\.com\/[a-z]{3}-[a-z]{4}-/i.test(l));
+    if (!ehCall && settings.store.somenteBot && !ehDoBot(message.author)) return;
     const channelId = message.channel_id;
 
     const fim = lista(settings.store.palavrasConcluir);
@@ -878,9 +881,6 @@ function processarAnalise(message: any) {
         return;
     }
     // "Call criada" e "Call já criada" sempre contam, além do que estiver na configuração
-    // link do meet mandado pelo bot ou por você também conta
-    const ehCall = /call\s+(j[aá]\s+)?criada/.test(texto)
-        || (message.author?.bot || message.author?.id === minhaConta()) && linksDaMensagem(message).some(l => /meet\.google\.com\/[a-z]{3}-[a-z]{4}-/i.test(l));
     if (!ehCall && !lista(settings.store.palavras).some(p => texto.includes(p))) return;
     if (!ehPartida(ChannelStore.getChannel(channelId))) return;
     pedirAnalise(message, pedidoPor(message));
