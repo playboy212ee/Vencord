@@ -25,6 +25,13 @@ export function lerRecebido(t: string, imagem = false): Recebido | null {
     return { cents: c, nome: PAGADOR.exec(t)?.[1].trim(), pix: /dois jogadores confirmados|dois pagaram/i.test(t) ? "2/2" : /aguardando o outro/i.test(t) ? "1/2" : undefined };
 }
 
+/** sem a cobrança do bot: o menor total entre os dois jogadores (o outro pagou diferente). undefined se só um pagou */
+export function referencia(lista: Recebido[]): number | undefined {
+    const por = new Map<string, number>();
+    lista.forEach((r, i) => { const k = r.nome?.toLowerCase() ?? String(i); por.set(k, (por.get(k) ?? 0) + r.cents); });
+    return por.size >= 2 ? Math.min(...por.values()) : undefined;
+}
+
 /** quem pagou diferente do cobrado. Soma os Pix da mesma pessoa (pagou em duas vezes, ou pagou de novo na revanche) */
 export function diferencas(lista: Recebido[], cobrar: number): { nome: string; pagou: number; dif: number; }[] {
     const por = new Map<string, { nome: string; pagou: number; vezes: number; }>();

@@ -28,7 +28,7 @@ import definePlugin, { IconComponent, OptionType, PluginNative } from "@utils/ty
 import { abrirCarteira, type Ambiente, CARTEIRA_CSS, type CobrancaSala, configurarSala, confirmarPix, dinheiro, ErroApi, FINAIS, type FilaParaPagar, motivoDoPix, type Pagamento, pagarFilas, verPix } from "./carteiraJanela";
 import { conferirPrint, type Laudo } from "./prints";
 import { lerModo, type Modo, porEmojis, regraVale, semDados, semMencoes, TIPOS_REGRA, type TipoRegra } from "./regrasIA";
-import { diferencas, lerCobranca, lerRecebido, type Recebido } from "./recebidos";
+import { diferencas, lerCobranca, lerRecebido, type Recebido, referencia } from "./recebidos";
 import { type Pedacos, Sincronia } from "./sincronia";
 import { abrirJanelaQr, type Chave, fecharQr, imagemDoQr, lerValor, QR_CSS, reais } from "./qrJanela";
 import { ChannelStore, DraftType, EmojiStore, GuildChannelStore, GuildMemberStore, GuildStore, Menu, MessageActions, MessageStore, NavigationRouter, Parser, React, ReadStateStore, RestAPI, SelectedChannelStore, SelectedGuildStore, showToast, UploadHandler, UserStore } from "@webpack/common";
@@ -436,6 +436,7 @@ interface Fila {
     cobrar?: { c: number; em: number; };             // quanto cada um tem que pagar (centavos)
     jogo?: number;                                   // os dois pagaram: a partida começou nessa hora
     rec?: Record<string, Recebido>;                  // Pix confirmados pelo bot (por mensagem)
+    recEm?: number;                                  // quando chegou o último Pix confirmado
     trocoOculto?: boolean;
     ini?: number;                                    // o canal virou essa partida nessa hora (as mensagens de antes são de outra)
     v?: { em: number; org: string; orgId: string; }; // você deu o comando de vitória: 1 partida
@@ -1001,11 +1002,21 @@ function imagemDoBot(m: any): string | undefined {
     return m.attachments?.find((a: any) => /^image/.test(a.content_type ?? a.contentType ?? ""))?.url ?? e?.proxy_url ?? e?.proxyURL ?? e?.url ?? achar(m.components);
 }
 
+/** quem pagou a mais ou a menos. Sem a cobrança do bot, compara os dois jogadores */
+function trocoDaFila(f: Fila) {
+    if (!f.rec || !settings.store.tagTroco || f.trocoOculto) return [];
+    const lista = Object.values(f.rec), ref = f.cobrar?.c ?? referencia(lista);
+    return ref ? diferencas(lista, ref).map(x => ({ ...x, ref })) : [];
+}
+const textoTroco = (x: { nome: string; pagou: number; dif: number; ref: number; }) =>
+    `${x.nome} pagou ${dinheiro(x.pagou)}, era ${dinheiro(x.ref)} (${x.dif > 0 ? "+" : "−"}${reais(Math.abs(x.dif) / 100)})`;
+
 function anotarRecebido(channelId: string, msgId: string, r: Recebido) {
     const f = filas[channelId];
     if (!f) return;
     if (r.pix === "2/2") { f.pixOk = comecou(f); delete f.pix; } else if (r.pix && !f.pixOk) f.pix = r.pix;
     (f.rec ??= {})[msgId] = r;
+    f.recEm = Date.now();
     if (f.cobrar && r.cents !== f.cobrar.c) log(`#${f.nome}: ${r.nome ?? "jogador"} pagou ${dinheiro(r.cents)}, era ${dinheiro(f.cobrar.c)}`);
     salvarFilas(); agendarMarcacao();
 }
@@ -1016,11 +1027,13 @@ function conferirRecebido(m: any, f: Fila) {
     if (c) f.cobrar = { c, em: Date.now() };
     const r = lerRecebido(t);
     if (r) { anotarRecebido(m.channel_id, m.id, r); return; }
-    if (t.trim() || !f.cobrar || f.v || f.vencedor || !settings.store.lerImagemPix || !(Native as any)?.lerImagem || imagensLidas.has(m.id)) return;
+    if (f.v || f.vencedor || !settings.store.lerImagemPix || !(Native as any)?.lerImagem || imagensLidas.has(m.id)) return;
     const url = imagemDoBot(m);
     if (!url) return;
     imagensLidas.add(m.id);
     Native.lerImagem(url).then((lido: string) => {
+        const cobrou = lerCobranca(lido);
+        if (cobrou && filas[m.channel_id]) filas[m.channel_id].cobrar = { c: cobrou, em: Date.now() };
         const x = lerRecebido(lido, true);
         if (x) anotarRecebido(m.channel_id, m.id, x);
     }).catch((e: unknown) => log("erro ao ler imagem do Pix", e));
@@ -1592,10 +1605,10 @@ function etiquetasDoCanal(id: string): Etiqueta[] {
                 : { k: "timer", txt: "PAGAR", cls: "pm-tag-pagar", dica });
         }
         if (f.pix && s.tagPix) out.push({ k: "pix", txt: `PIX ${f.pix}`, cls: "pm-tag-pix" });
-        const difs = f.rec && f.cobrar && s.tagTroco && !f.trocoOculto ? diferencas(Object.values(f.rec), f.cobrar.c) : [];
+        const difs = trocoDaFila(f);
         if (difs.length) out.push({
             k: "troco", cls: "pm-tag-troco", txt: difs.map(x => `${x.dif > 0 ? "+" : "−"}${reais(Math.abs(x.dif) / 100)}`).join(" "),
-            dica: difs.map(x => `${x.nome} pagou ${dinheiro(x.pagou)}, era ${dinheiro(f.cobrar!.c)}`).join(" · ")
+            dica: difs.map(textoTroco).join(" · ")
         });
         if (f.erroPix && !f.pago) out.push({ k: "erroPix", txt: "NÃO PAGOU", cls: "pm-tag-reembolso", dica: `O Pix não saiu: ${f.erroPix}` });
         if (f.dev) {
@@ -2058,7 +2071,7 @@ async function mandarParaSite() {
 }
 
 /* ================= avisos na direita ================= */
-type TipoAviso = "pix" | "pagar" | "analise" | "bug" | "cancelar" | "inativa" | "golpe";
+type TipoAviso = "pix" | "pagar" | "analise" | "bug" | "cancelar" | "inativa" | "golpe" | "troco";
 interface Aviso {
     id: string; tipo: TipoAviso; channelId: string; guildId?: string; titulo: string; texto: string; desde: number; link?: string;
     servidor?: string; nomeCompleto?: string;
@@ -2067,7 +2080,7 @@ interface Aviso {
 const AVISO_TITULO: Record<TipoAviso, string> = {
     pix: "Carteira",
     pagar: "Fila para pagar", analise: "Análise parada", bug: "Sala bugada",
-    cancelar: "Pedido de cancelar", inativa: "Fila inativa", golpe: "Pessoa suspeita"
+    cancelar: "Pedido de cancelar", inativa: "Fila inativa", golpe: "Pessoa suspeita", troco: "Pagou diferente"
 };
 
 // aviso que você marcou como lido (id -> "desde" daquele aviso); volta se acontecer de novo
@@ -2122,6 +2135,8 @@ function calcularAvisos(): Aviso[] {
         if (s.avisoGolpe && f.golpe?.length && !f.golpeOculto) {
             add({ ...base, tipo: "golpe", desde: f.golpeEm ?? 1, texto: f.mesmaChave ? `${f.mesmaChave} usou a chave Pix de ${nomesSuspeitos(f)}` : `Suspeito: ${nomesSuspeitos(f)}` });
         }
+        const troco = trocoDaFila(f);
+        if (troco.length && !f.pago) add({ ...base, tipo: "troco", titulo: tituloValor, desde: f.recEm ?? 1, texto: troco.map(textoTroco).join(" · ") });
         // jogando, ninguém escreve: só avisa se passar do tempo de uma partida. Fila se formando (ninguém pagou) não avisa
         const limite = f.pixOk ? s.tempoJogando || 30 : f.pix === "1/2" ? s.tempoInativa || 10 : Infinity;
         const parada = f.ultima ? agora - f.ultima : 0;
@@ -2538,6 +2553,7 @@ function filasParaPagar(): FilaParaPagar[] {
         if (ganhou.length && !opcoes.some(o => o.ganhou)) avisos.push("Quem ganhou ainda não mandou a chave");
         if (f.golpe?.length && !f.golpeOculto) avisos.push(`Suspeito: ${nomesSuspeitos(f)}`);
         if (f.reembolso) avisos.push("Pediram reembolso");
+        for (const x of trocoDaFila(f)) avisos.push(textoTroco(x));
         return { fila: { canal: id, nome: canal.name }, valorCents: Math.round((valorDaFila(id, canal.name) ?? 0) * 100), opcoes, escolhido: opcoes.findIndex(o => o.ganhou), avisos };
     });
 }
