@@ -3389,6 +3389,25 @@ function conferirVigia(m: any) {
     if (v.estava !== agora) { v.estava = agora; salvarVigia(); }
 }
 
+/** botão direito no canal: vigia a última mensagem de fila do bot que já está carregada */
+const menuCanalVigia: NavContextMenuPatchCallback = (children, { channel }: any) => {
+    if (!channel?.guild_id) return;
+    if (vigiaFila?.channelId === channel.id) {
+        children.push(React.createElement(Menu.MenuItem, { id: "pm-vigia-canal", label: "Parar de vigiar a fila deste canal", action: () => { vigiaFila = null; salvarVigia(); showToast({ text: "Parou de vigiar a fila", variant: "success" }); } }));
+        return;
+    }
+    children.push(React.createElement(Menu.MenuItem, {
+        id: "pm-vigia-canal", label: "Vigiar fila deste canal (sirene se me tirarem)",
+        action: () => {
+            const msgs: any[] = (MessageStore.getMessages(channel.id) as any)?.toArray?.() ?? [];
+            const doBot = msgs.filter(m => m.author?.bot && m.embeds?.length).reverse();
+            const m = doBot.find(estouNaLista) ?? doBot.find(x => /fila/i.test(tituloDa(x))) ?? doBot[0];
+            if (m) vigiarFila(m);
+            else showToast({ text: "Abra o canal primeiro (a mensagem da fila precisa aparecer na tela) e tente de novo", variant: "critical" });
+        }
+    }));
+};
+
 const menuMensagem: NavContextMenuPatchCallback = (children, { message }: any) => {
     const canal: any = message && ChannelStore.getChannel(message.channel_id);
     if (message?.author?.bot && message.embeds?.length) children.push(vigiaFila?.messageId === message.id
@@ -3709,7 +3728,7 @@ export default definePlugin({
         "user-context": menuGolpe,
         "user-profile-actions": menuGolpe,
         // botão direito no canal -> Regras da IA; na mensagem -> Responder com IA
-        "channel-context": menuRegras,
+        "channel-context": (children: any[], props: any) => { menuRegras(children, props); menuCanalVigia(children, props); },
         // botão direito no servidor -> Trocar comando de vitória
         "guild-context": menuOrg,
         "thread-context": menuRegras,
