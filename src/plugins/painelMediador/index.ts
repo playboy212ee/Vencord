@@ -392,6 +392,7 @@ const settings = definePluginSettings({
 
     /* ---- personalizar ---- */
     temaCor: { type: OptionType.STRING, description: "Cor de destaque do painel (vazio = cores originais). Mais fácil: digite .config no chat", default: "", onChange: () => aplicarCores() },
+    iaProibidas: { type: OptionType.STRING, description: "Palavras que a IA não pode usar (pelo .config)", default: JSON.stringify([{ palavra: "org", troca: "servidor" }]), hidden: true },
     emojisAviso: { type: OptionType.STRING, description: "Emojis fixos dos avisos, por org (pelo .config)", default: "{}", hidden: true },
     orgsConfig: { type: OptionType.STRING, description: "Orgs adicionadas na mão no .config (IDs)", default: "", hidden: true },
     etiquetasCfg: { type: OptionType.STRING, description: "Etiquetas escondidas e renomeadas (pelo .config)", default: "{}", hidden: true },
@@ -2863,7 +2864,35 @@ function extrasDoConfig(canalAtual?: string): SecaoExtra[] {
             ]
         })) : []
     };
-    return [secSirenes, secOrgs, secEmojis, secVigias, secRegras, secEnsinar, ...secLicoes ? [secLicoes] : [], secEtq, secRap];
+    /* palavras que a IA não pode usar */
+    const pl = iaProibidas(), rp = rascunhoProibida;
+    const secProibidas: SecaoExtra = {
+        titulo: "IA: palavras proibidas", ajuda: "Palavras que a IA nunca escreve, em qualquer servidor. Se escrever, o servidor troca antes de chegar em você.",
+        linhas: [
+            ...pl.map((x, i): LinhaExtra => ({
+                nome: `"${x.palavra}"`, descricao: x.troca ? `vira "${x.troca}"` : "é tirada da resposta",
+                campos: [
+                    { tipo: "texto", titulo: "Trocar por", valor: x.troca, placeholder: "(tirar)", mudar: v => { pl[i] = { ...x, troca: v }; salvarProibidas(pl); } },
+                    { tipo: "botao", rotulo: "Tirar", perigo: true, acao: () => salvarProibidas(pl.filter((_, j) => j !== i)) }
+                ]
+            })),
+            {
+                nome: "+ Nova palavra proibida", campos: [
+                    { tipo: "texto", titulo: "Palavra", valor: rp.palavra, placeholder: "ex: org", mudar: v => { rp.palavra = v; } },
+                    { tipo: "texto", titulo: "Trocar por", valor: rp.troca, placeholder: "ex: servidor", mudar: v => { rp.troca = v; } },
+                    {
+                        tipo: "botao", rotulo: "Adicionar", acao: () => {
+                            const p = rp.palavra.trim();
+                            if (!p) { showToast({ text: "Escreva a palavra", variant: "critical" }); return; }
+                            salvarProibidas([...pl.filter(x => x.palavra.toLowerCase() !== p.toLowerCase()), { palavra: p, troca: rp.troca.trim() }]);
+                            rp.palavra = ""; rp.troca = "";
+                        }
+                    }
+                ]
+            }
+        ]
+    };
+    return [secSirenes, secOrgs, secEmojis, secVigias, secRegras, secEnsinar, secProibidas, ...secLicoes ? [secLicoes] : [], secEtq, secRap];
 }
 
 interface LicaoIA { id: string; org_id: string; pergunta: string; correta: string; explicacao?: string; minha: boolean; quem?: string; }
@@ -4021,7 +4050,7 @@ async function perguntarIA(message: any): Promise<string> {
         pergunta: semDados(textoComEncaminhadas(message)) || "(o jogador mandou só uma imagem, sem texto)", quem: nomeDe(message.author.id, canal.guild_id),
         org: GuildStore.getGuild(canal.guild_id)?.name, orgId: canal.guild_id,
         tipo: [modo.linha ?? modo.modo, modo.gelo && `gelo ${modo.gelo}`, canal.name].filter(Boolean).join(", "),
-        regras, emojis: emojis.map(e => e.name), situacao: situacaoDoJogador(message),
+        regras, emojis: emojis.map(e => e.name), situacao: situacaoDoJogador(message), proibidas: iaProibidas(),
         conversa: msgs.filter(m => m.id !== message.id).slice(-15).map(m => ({
             quem: m.author?.id === eu ? "Mediador" : m.author?.bot ? "Bot" : nomeDe(m.author?.id, canal.guild_id) ?? "Jogador",
             texto: [semDados(textoDoBot(m)).trim().slice(0, 400), !m.author?.bot && temImagem(m) && "[mandou uma imagem]"].filter(Boolean).join(" ")
@@ -4165,6 +4194,14 @@ const menuMensagem: NavContextMenuPatchCallback = (children, { message }: any) =
 
 /** solto = não é pergunta: o botão só aparece com o mouse em cima da mensagem, sem ocupar espaço */
 /** ensinar a IA: a resposta certa fica guardada no servidor e vale para todos os mediadores da org */
+/** palavras que a IA nunca usa, em qualquer servidor ("org" -> "servidor") */
+type Proibida = { palavra: string; troca: string; };
+function iaProibidas(): Proibida[] {
+    try { const l = JSON.parse(settings.store.iaProibidas || "[]"); return Array.isArray(l) ? l.filter(x => x?.palavra) : []; } catch { return []; }
+}
+const salvarProibidas = (l: Proibida[]) => { settings.store.iaProibidas = JSON.stringify(l); };
+const rascunhoProibida = { palavra: "", troca: "" };
+
 /** a IA diz o que entendeu; só guarda se você confirmar. true = guardou */
 async function ensinarComConfirmacao(corpo: { orgId?: string; org?: string; todas: boolean; pergunta: string; errada?: string; correta: string; explicacao: string; }): Promise<boolean> {
     const r = await ambiente.api("POST", "/api/ia/entender", corpo);
