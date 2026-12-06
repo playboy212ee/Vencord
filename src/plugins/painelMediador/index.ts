@@ -1995,6 +1995,23 @@ const salvarFechou = () => {
 /** a fila de agora começou em: o fechamento anterior do tópico ou a troca de número */
 const inicioDaFila = (channelId: string) => Math.max(filas[channelId]?.ini ?? 0, topicoFechou[channelId] ?? 0);
 
+/** você entrou no tópico: o que tinha dele (de outra partida) é esquecido, e nada de antes de agora conta */
+function entrouNoTopico(channelId: string | undefined) {
+    if (!channelId) return;
+    const agora = Date.now();
+    // o mesmo evento chega mais de uma vez: só conta uma
+    if (topicoFechou[channelId] && agora - topicoFechou[channelId] < 150_000 && !filas[channelId]) return;
+    if (filas[channelId]) {
+        log(`#${filas[channelId].nome ?? channelId}: você entrou no tópico de novo -> partida nova, a anterior foi esquecida`);
+        contarPartida(channelId);
+        delete filas[channelId];
+        salvarFilas(); agendarMarcacao();
+    }
+    // 2 min de folga: o que os jogadores mandaram logo antes de você ser colocado ainda é desta partida
+    topicoFechou[channelId] = agora - 120_000;
+    salvarFechou();
+}
+
 function fecharCanal(channelId: string | undefined, motivo: string) {
     if (!channelId) return;
     topicoFechou[channelId] = Date.now();
@@ -4998,7 +5015,12 @@ export default definePlugin({
                 if (ehPagueAqui(c) && meMarcou(message, c?.guild_id) && SelectedChannelStore.getChannelId() !== c.id) alertaPagueAqui(c);
             })();
         }),
-        THREAD_CREATE: seguro("THREAD_CREATE", ({ channel }: any) => { if (carregado && channel?.id) abriuFila(ChannelStore.getChannel(channel.id) ?? channel); }),
+        THREAD_CREATE: seguro("THREAD_CREATE", ({ channel, isNewlyCreated }: any) => {
+            if (!carregado || !channel?.id) return;
+            // tópico apareceu para você (criado agora ou te colocaram nele): partida nova
+            if (isNewlyCreated || filas[channel.id]) entrouNoTopico(channel.id);
+            abriuFila(ChannelStore.getChannel(channel.id) ?? channel);
+        }),
         CHANNEL_CREATE: seguro("CHANNEL_CREATE", ({ channel }: any) => {
             if (carregado && channel?.id) abriuFila(ChannelStore.getChannel(channel.id) ?? channel);
             if (channel?.guild_id && ehPagueAqui(channel)) setTimeout(() => alertaPagueAqui(ChannelStore.getChannel(channel.id) ?? channel), 500);
@@ -5054,6 +5076,9 @@ export default definePlugin({
             const eu = UserStore.getCurrentUser()?.id;
             const tirados: string[] = ev?.removedMemberIds ?? ev?.removed_member_ids ?? [];
             if (eu && tirados.includes(eu)) fecharCanal(ev.id, "você saiu do tópico");
+            // te colocaram no tópico: é uma partida nova (o tópico privado é reaproveitado)
+            const postos: any[] = ev?.addedMembers ?? ev?.added_members ?? [];
+            if (eu && postos.some(x => (x?.userId ?? x?.user_id ?? x?.id) === eu)) entrouNoTopico(ev.id);
         }),
         CONNECTION_OPEN: seguro("CONNECTION_OPEN", () => { conferirConta().catch(e => log("erro ao trocar de conta", e)); setTimeout(verificarCanais, 5000); })
     }
