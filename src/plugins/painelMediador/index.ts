@@ -3994,8 +3994,8 @@ export default definePlugin({
                 // print do histórico de quem ainda não mandou chave
                 if (temImagem(m) && !f?.pago && !f?.hist?.[m.author.id]?.chave)
                     botoes.push(aviso("ch", m, "🔑 Manda tua chave", "#f6c453", () => textoChave(m)));
-                // fila paga: avisa na mensagem da chave
-                if (f?.pago && !f.pago.saindo && extrairChave(textoComEncaminhadas(m))?.valor)
+                // fila paga ou PAGANDO (Pix já confirmado na carteira): avisa na mensagem da chave
+                if (f?.pago && extrairChave(textoComEncaminhadas(m))?.valor)
                     botoes.push(aviso("pe", m, "💸 Pix enviado", "#46d98b", () => textoPixEnviado(m, filas[m.channel_id]?.pago?.valor)));
             }
             if (settings.store.botaoVitoria && !m.author?.bot && temImagem(m))
