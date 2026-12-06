@@ -479,7 +479,9 @@ interface Fila {
     vencedor?: { ids: string[]; nome?: string; em: number; };   // "Vencedor definido!" do bot
     rvPor?: string;                                  // quem pediu o RV que vale
     marcado?: boolean;                               // te marcaram nessa aposta
-    mencs?: number[];                                // quando te marcaram (as depois da sua última resposta contam para a sirene)
+    mencs?: number[];
+    telaPor?: string[];                              // jogadores que pediram tela/análise nesta partida
+    perdeuTela?: string[];                           // desses, os que pediram RV depois (perderam o direito de tela)                                // quando te marcaram (as depois da sua última resposta contam para a sirene)
     jog?: string[];                                  // os 2 jogadores
     modo?: string;                                   // "1x1", "2x2"... (para a IA saber quais regras valem)
     gelo?: "infinito" | "normal";
@@ -1316,6 +1318,10 @@ function processarFila(m: any) {
         }
         if (temPalavra(texto, settings.store.palavrasReembolso, "inicio")) { f.reembolso = agora; mudou = true; }
         if (temPalavra(texto, settings.store.palavrasRv)) {
+            if (f.telaPor?.includes(autor.id) && !f.perdeuTela?.includes(autor.id)) {
+                (f.perdeuTela ??= []).push(autor.id);
+                log(`#${canal?.name}: ${autor.username} pediu tela e depois RV -> perdeu o direito de tela`);
+            }
             const venc = vencedores(f);
             if (venc.includes(autor.id)) {
                 log(`#${canal?.name}: RV do vencedor ignorado`);
@@ -1339,6 +1345,10 @@ function processarFila(m: any) {
     }
 
     // "tela fulano", "meet", "call": o jogador pediu análise (opção que vem desligada)
+    if (texto && !autor.bot && autor.id !== eu && temPalavra(texto, settings.store.palavrasAnalise) && !f.telaPor?.includes(autor.id)) {
+        (f.telaPor ??= []).push(autor.id);
+        mudou = true;
+    }
     if (settings.store.analisePorPalavra && texto && temPalavra(texto, settings.store.palavrasAnalise) && !f.v && !f.pago
         && !analises.some(a => a.channelId === m.channel_id)) pedirAnalise(m, nomeDe(autor.id, canal?.guild_id) ?? autor.username, true);
 
@@ -3875,6 +3885,9 @@ function textoHistorico(m: any) {
     const pede = sorteia(["recebi tua chave, agora manda o print do teu histórico", "falta só o print do histórico pra eu te pagar", "chave ok, me manda o print do histórico da partida"]);
     return comEmoji(`<@${m.author.id}> ${pede}\nNo Free Fire: **Perfil** → clica na **setinha** → **Histórico**, tira print e manda aqui`, guildDe(m), "historico");
 }
+function textoPerdeuTela(m: any) {
+    return comEmoji(`<@${m.author.id}> ${sorteia(["pode fazer a RV sim, mas como você pediu RV, perdeu o direito da tela que você pediu", "a RV pode, só que pedindo RV você perde o direito da tela que tinha pedido, beleza?", "pode ter RV, mas a tela que você pediu não vale mais, porque pediu RV depois"])}`, guildDe(m), "resultado");
+}
 function textoEntrando(m: any) {
     return comEmoji(sorteia(["Entrando na call agora, já tô aí", "Tô entrando agora, só um segundo", "Já tô entrando na call"]), guildDe(m), "entrando");
 }
@@ -4221,7 +4234,10 @@ function situacaoDoJogador(message: any): string {
         `Já mandou chave Pix: ${sim(h.chave || extrairChave(textoComEncaminhadas(message))?.valor)}`,
         f.vencedor ? `O bot já definiu o vencedor: ${sim(true)}${f.vencedor.ids.includes(id) ? " (é este jogador)" : " (é o outro jogador)"}` : "",
         `A fila já foi paga pelo mediador: ${f.pago ? f.pago.saindo ? "o Pix está saindo agora" : "sim" : "não"}`,
-        f.v ? "O mediador já deu a vitória nesta fila" : ""
+        f.v ? "O mediador já deu a vitória nesta fila" : "",
+        `Este jogador pediu tela/análise nesta partida: ${sim(f.telaPor?.includes(id))}`,
+        f.telaPor?.some(x => x !== id) ? "O adversário pediu tela/análise nesta partida: sim" : "",
+        f.perdeuTela?.includes(id) ? "Este jogador pediu tela e DEPOIS pediu RV: a RV pode acontecer, mas ele perdeu o direito da tela que pediu" : ""
     ];
     return linhas.filter(Boolean).join("\n");
 }
@@ -4653,6 +4669,16 @@ export default definePlugin({
             const jogador = !m.author?.bot && m.author?.id !== minhaConta();
             const f = filas[m.channel_id];
             // pediu reembolso (fila ou ticket): responde pedindo a chave ou avisando que vai fazer / já fez
+            // pediu tela e depois RV: perdeu o direito de tela (avisa e tira a tela da lista)
+            if (settings.store.botoesAviso && jogador && f?.perdeuTela?.includes(m.author.id) && temPalavra(textoComEncaminhadas(m), settings.store.palavrasRv))
+                telaBts.push(aviso("pt", m, "🚫 Perdeu a tela", "#f23f43", () => {
+                    const t = textoPerdeuTela(m);
+                    // depois de avisar, a tela dele sai da lista de análises
+                    // se o adversário também pediu tela, a análise continua (a tela dele ainda vale)
+                    const outroPediu = filas[m.channel_id]?.telaPor?.some(x => x !== m.author.id);
+                    if (!outroPediu) setTimeout(() => { if (analises.some(a => a.channelId === m.channel_id && (a.status ?? "pendente") === "pendente")) concluir(m.channel_id); }, 1500);
+                    return t;
+                }));
             if (settings.store.botoesAviso && jogador && temPalavra(textoComEncaminhadas(m), settings.store.palavrasReembolso, "inicio"))
                 telaBts.push(aviso("rb", m, Object.values(f?.dev ?? {}).includes("pago") ? "↩ Reembolso enviado" : "↩ Reembolso", "#f0b232", () => textoReembolso(m)));
             if (!fila) {
