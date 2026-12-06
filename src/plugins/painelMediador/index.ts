@@ -38,6 +38,7 @@ const TAG = "[PainelMediador]";
 const STORE_KEY = "PainelMediador_analises";
 const TICKET_KEY = "PainelMediador_tickets";
 const FILA_KEY = "PainelMediador_filas";
+const FECHOU_KEY = "PainelMediador_topicoFechou";
 const GOLPE_KEY = "PainelMediador_golpistas";
 const RAPIDAS_KEY = "PainelMediador_respostas";
 const HIST_KEY = "PainelMediador_historico";
@@ -1181,13 +1182,15 @@ function processarFila(m: any) {
     const autor = m.author;
     if (!autor) return;
     const agora = m.timestamp ? Date.parse(m.timestamp) || Date.now() : Date.now();
+    // tópico fechou e abriu de novo: o que foi dito antes do fechamento é de outra fila
+    if (topicoFechou[m.channel_id] && agora < topicoFechou[m.channel_id]) return;
     // canal reaproveitado para outra partida (número mudou)? começa do zero
     if (canal && filas[m.channel_id]?.nome && numeroDaFila(filas[m.channel_id].nome!) !== numeroDaFila(nomeDaPartida(filas[m.channel_id].nome, canal.name))) {
         contarPartida(m.channel_id);
         agendarConversa(m.channel_id, 0);
         filas[m.channel_id] = filaNova(filas[m.channel_id], { ini: agora });
     }
-    const f: Fila = filas[m.channel_id] ??= { hist: {} };
+    const f: Fila = filas[m.channel_id] ??= { hist: {}, ...(topicoFechou[m.channel_id] ? { ini: topicoFechou[m.channel_id] } : {}) };
     if (canal?.name) f.nome = nomeDaPartida(f.nome, canal.name);
     let mudou = false;
     if (agora > (f.ultima ?? 0)) f.ultima = agora;
@@ -1596,6 +1599,12 @@ function registrarPix(p: Pagamento) {
         salvarPix();
     }
     if (!p.fila_canal) return;
+    // Pix feito antes desta fila começar (antes do tópico fechar e abrir de novo, ou da troca de número): é de outra fila
+    const comecou = inicioDaFila(p.fila_canal), feito = Date.parse(p.criado);
+    if (comecou && feito && feito < comecou - 60_000) {
+        log(`Pix ${p.id} (${p.fila_nome}) é de antes desta fila começar: não marca`);
+        return;
+    }
     // tópico reaproveitado: o Pix é da partida anterior desse canal (ex: 2-00-207), não da de agora (2-00-179)
     const nomeAgora = filas[p.fila_canal]?.nome ?? (ChannelStore.getChannel(p.fila_canal) as any)?.name ?? "";
     if (p.fila_nome && nomeAgora && numeroDaFila(p.fila_nome) && numeroDaFila(nomeAgora) && numeroDaFila(p.fila_nome) !== numeroDaFila(nomeAgora)) {
@@ -1629,8 +1638,11 @@ async function limparPagosDeOutraPartida() {
         const nomeAgora = (ChannelStore.getChannel(canal) as any)?.name ?? f.nome ?? "";
         let p: Pagamento | null = null;
         try { p = await ambiente.api("GET", `/api/pagamentos/${f.pago!.pix}`); } catch { continue; } // não achou (outra conta): deixa como está
-        if (!p?.fila_nome || !numeroDaFila(p.fila_nome) || !numeroDaFila(nomeAgora)) continue;
-        if (numeroDaFila(p.fila_nome) !== numeroDaFila(nomeAgora)) {
+        if (!p) continue;
+        const comecou = inicioDaFila(canal), feito = Date.parse(p.criado);
+        const antes = !!comecou && !!feito && feito < comecou - 60_000;
+        const outroNumero = !!p.fila_nome && !!numeroDaFila(p.fila_nome) && !!numeroDaFila(nomeAgora) && numeroDaFila(p.fila_nome) !== numeroDaFila(nomeAgora);
+        if (antes || outroNumero) {
             log(`#${nomeAgora}: PAGO era do Pix de ${p.fila_nome} (${p.jogador_nome}), outra partida -> tirado`);
             desfazerPago(canal);
             tiradas.push(nomeAgora);
@@ -1959,8 +1971,20 @@ function processarTicket(m: any) {
 }
 
 /* ================= canais fechados ================= */
+/** quando cada tópico fechou para você: o que veio antes disso é de outra fila */
+let topicoFechou: Record<string, number> = {};
+const salvarFechou = () => {
+    const ids = Object.keys(topicoFechou);
+    if (ids.length > 2000) for (const id of ids.slice(0, ids.length - 2000)) delete topicoFechou[id];
+    DataStore.set(FECHOU_KEY, topicoFechou).catch(() => { });
+};
+/** a fila de agora começou em: o fechamento anterior do tópico ou a troca de número */
+const inicioDaFila = (channelId: string) => Math.max(filas[channelId]?.ini ?? 0, topicoFechou[channelId] ?? 0);
+
 function fecharCanal(channelId: string | undefined, motivo: string) {
     if (!channelId) return;
+    topicoFechou[channelId] = Date.now();
+    salvarFechou();
     tirarTicket(channelId);
     const tk = historico.tickets.find(t => t.channelId === channelId);
     if (tk && !tk.fim) { tk.fim = Date.now(); salvarHistorico(); }
@@ -4825,6 +4849,7 @@ export default definePlugin({
                 if (tickets.length !== antes) { salvarTickets(); atualizar(); }
             }), 3000);
             filas = (await DataStore.get<Record<string, Fila>>(FILA_KEY)) ?? {};
+            topicoFechou = (await DataStore.get<Record<string, number>>(FECHOU_KEY)) ?? {};
             golpistas = (await DataStore.get<typeof golpistas>(GOLPE_KEY)) ?? {};
             pixCarteira = (await DataStore.get<typeof pixCarteira>(PIX_KEY)) ?? {};
             historico = { ...historicoVazio(), ...await DataStore.get<Partial<typeof historico>>(HIST_KEY) };
