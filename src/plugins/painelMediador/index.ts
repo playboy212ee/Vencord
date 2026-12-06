@@ -377,6 +377,7 @@ const settings = definePluginSettings({
 
     /* ---- personalizar ---- */
     temaCor: { type: OptionType.STRING, description: "Cor de destaque do painel (vazio = cores originais). Mais fácil: digite .config no chat", default: "", onChange: () => aplicarCores() },
+    etiquetasCfg: { type: OptionType.STRING, description: "Etiquetas escondidas e renomeadas (pelo .config)", default: "{}", hidden: true },
     tamanhoQr: { type: OptionType.NUMBER, description: "Tamanho do QR Code Pix (pixels)", default: 236 },
     tagPagar: { type: OptionType.BOOLEAN, description: "Etiqueta PAGAR EM / PAGAR", default: true },
     tagPago: { type: OptionType.BOOLEAN, description: "Etiqueta PAGO ✓ depois de marcar como pago", default: true },
@@ -1641,6 +1642,46 @@ function emJogo(id: string): boolean {
     if (f && (f.v || f.pago || f.dev || f.vencedor || f.timer || Object.values(f.hist).some(h => h.chave))) return false;
     return !!f?.pixOk || /^\s*💰\s*\d/u.test((ChannelStore.getChannel(id) as any)?.name ?? "");
 }
+/** todas as etiquetas que podem aparecer: base = pedaço do texto que troca quando você renomeia */
+const ETIQUETAS: { tipo: string; base: string; descricao: string; }[] = [
+    { tipo: "golpe", base: "GOLPE?", descricao: "Jogador marcado como golpista" },
+    { tipo: "hack", base: "HACK?", descricao: "Jogador marcado como hack" },
+    { tipo: "alerta", base: "!", descricao: "Pendência sem resposta há muito tempo" },
+    { tipo: "aqui", base: "AQUI", descricao: "Análise em que você está" },
+    { tipo: "pendente", base: "ANÁLISE", descricao: "Análise esperando (com a posição)" },
+    { tipo: "tela", base: "TELA", descricao: "Pediram tela, o meet ainda não foi criado" },
+    { tipo: "ss", base: "SS", descricao: "Análise marcada como SS" },
+    { tipo: "vencedor", base: "VENCEDOR", descricao: "Análise marcada como Win" },
+    { tipo: "wo", base: "W.O.", descricao: "Análise marcada como W.O." },
+    { tipo: "jogo", base: "EM JOGO", descricao: "Os dois pagaram e a partida está rolando" },
+    { tipo: "timer", base: "PAGAR EM", descricao: "Contagem até poder pagar" },
+    { tipo: "pagar", base: "PAGAR", descricao: "Já pode pagar" },
+    { tipo: "pagando", base: "PAGANDO", descricao: "Pix da carteira saindo" },
+    { tipo: "pago", base: "PAGO", descricao: "Fila paga" },
+    { tipo: "pix", base: "PIX", descricao: "Quantos jogadores pagaram (PIX 1/2)" },
+    { tipo: "troco", base: "", descricao: "Troco: alguém pagou a mais ou a menos" },
+    { tipo: "erroPix", base: "NÃO PAGOU", descricao: "O Pix da carteira não saiu" },
+    { tipo: "reembolsando", base: "REEMBOLSANDO", descricao: "Reembolso saindo da carteira" },
+    { tipo: "reembolsado", base: "REEMBOLSADO", descricao: "Reembolso pago" },
+    { tipo: "reembolso", base: "REEMBOLSO", descricao: "Pediram reembolso" },
+    { tipo: "duvida", base: "DÚVIDA", descricao: "Jogador com dúvida" },
+    { tipo: "rv", base: "RV", descricao: "Pediram RV" },
+    { tipo: "recriar", base: "RECRIAR", descricao: "Pediram para recriar a sala" },
+    { tipo: "round", base: "ROUND", descricao: "Falaram de round" }
+];
+function tipoDaEtiqueta(t: Etiqueta): string {
+    if (t.k === "golpe") return t.txt.includes("HACK") ? "hack" : "golpe";
+    if (t.k.startsWith("st-")) return t.cls.includes("pm-tag-tela") ? "tela" : t.k.slice(3);
+    if (t.k === "timer") return t.cls.includes("pm-tag-timer") ? "timer" : "pagar";
+    if (t.k === "pago") return t.cls.includes("pm-tag-pagando") ? "pagando" : "pago";
+    if (t.k === "dev") return t.txt.startsWith("REEMBOLSANDO") ? "reembolsando" : t.txt.startsWith("REEMBOLSADO") ? "reembolsado" : "reembolso";
+    return t.k;
+}
+type EtiquetaCfg = Record<string, { off?: boolean; nome?: string; }>;
+function etiquetasCfg(): EtiquetaCfg {
+    try { return JSON.parse(settings.store.etiquetasCfg || "{}") ?? {}; } catch { return {}; }
+}
+
 function etiquetasDoCanal(id: string): Etiqueta[] {
     const out: Etiqueta[] = [];
     const a = analises.find(x => x.channelId === id);
@@ -1701,8 +1742,19 @@ function etiquetasDoCanal(id: string): Etiqueta[] {
         if (f.round && s.tagRound) out.push({ k: "round", txt: "ROUND", cls: "pm-tag-round" });
     }
     if (settings.store.tagJogo && !a && emJogo(id)) out.unshift({ k: "st-jogo", txt: "EM JOGO", cls: "pm-tag-jogo", dica: "Os dois pagaram e a partida está rolando" });
-    // várias na mesma fila: palavras curtas, para o nome do canal caber
+    // escondidas e renomeadas no .config
+    const cfg = etiquetasCfg(), finais: Etiqueta[] = [], renomeadas = new Set<Etiqueta>();
+    for (const t of out) {
+        const tipo = tipoDaEtiqueta(t), c = cfg[tipo];
+        if (c?.off) continue;
+        const nome = c?.nome?.trim(), base = ETIQUETAS.find(e => e.tipo === tipo)?.base;
+        if (nome && base && t.txt.includes(base)) { t.txt = t.txt.replace(base, nome); renomeadas.add(t); }
+        finais.push(t);
+    }
+    out.length = 0; out.push(...finais);
+    // várias na mesma fila: palavras curtas, para o nome do canal caber (as renomeadas ficam como você escreveu)
     if (out.filter(t => t.k !== "alerta").length > 1) for (const t of out) {
+        if (renomeadas.has(t)) continue;
         const c = CURTAS.find(([longo]) => t.txt.startsWith(longo));
         if (c) { t.dica = t.txt + (t.dica ? ` · ${t.dica}` : ""); t.txt = t.txt.replace(c[0], c[1]); }
     }
@@ -2522,7 +2574,20 @@ function abrirConfigPainel() {
             aplicarCores(); atualizar();
         },
         tema: () => store.temaCor ?? "",
-        mudarTema: c => { store.temaCor = c; aplicarCores(); atualizar(); }
+        mudarTema: c => { store.temaCor = c; aplicarCores(); atualizar(); },
+        etiquetas: () => {
+            const cfg = etiquetasCfg();
+            return ETIQUETAS.map(e => ({ tipo: e.tipo, padrao: e.base, descricao: e.descricao, off: !!cfg[e.tipo]?.off, nome: cfg[e.tipo]?.nome ?? "" }));
+        },
+        mudarEtiqueta: (tipo, x) => {
+            const cfg = etiquetasCfg();
+            const novo = { ...cfg[tipo], ...x };
+            if (!novo.off) delete novo.off;
+            if (!novo.nome?.trim()) delete novo.nome;
+            if (Object.keys(novo).length) cfg[tipo] = novo; else delete cfg[tipo];
+            store.etiquetasCfg = JSON.stringify(cfg);
+            atualizar();
+        }
     });
 }
 

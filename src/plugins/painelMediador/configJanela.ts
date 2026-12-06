@@ -16,6 +16,9 @@ export interface AmbienteConfig {
     mudar(chave: string, valor: any): void;
     tema(): string;                 // cor de destaque atual (#rrggbb); "" = cores originais
     mudarTema(cor: string): void;
+    /** etiquetas dos canais: esconder e renomear cada uma */
+    etiquetas?(): { tipo: string; padrao: string; descricao: string; off: boolean; nome: string; }[];
+    mudarEtiqueta?(tipo: string, x: { off?: boolean; nome?: string; }): void;
 }
 
 /** temas prontos: um clique troca a cor de destaque do painel inteiro */
@@ -122,11 +125,44 @@ export function abrirConfig(amb: AmbienteConfig) {
         return l;
     };
 
+    /** etiqueta: amostra com o nome atual, campo para renomear e chave para mostrar/esconder */
+    const linhaEtiqueta = (e: { tipo: string; padrao: string; descricao: string; off: boolean; nome: string; }) => {
+        const amostra = el("span", "pmcfg-etq" + (e.off ? " pmcfg-etq-off" : ""), e.nome || e.padrao || e.tipo);
+        const nome = el("input", "pmcfg-in pmcfg-etq-nome");
+        nome.placeholder = e.padrao || "sem texto fixo";
+        nome.value = e.nome;
+        nome.maxLength = 24;
+        nome.disabled = !e.padrao;
+        nome.setAttribute("aria-label", `Nome da etiqueta ${e.padrao || e.tipo}`);
+        nome.oninput = () => { amostra.textContent = nome.value.trim() || e.padrao || e.tipo; };
+        nome.onchange = () => amb.mudarEtiqueta?.(e.tipo, { nome: nome.value.trim() });
+        const t = el("button", "pmcfg-chave-liga" + (e.off ? "" : " pmcfg-on"));
+        t.setAttribute("role", "switch");
+        t.setAttribute("aria-checked", String(!e.off));
+        t.setAttribute("aria-label", `Mostrar etiqueta ${e.padrao || e.tipo}`);
+        t.title = "Mostrar / esconder";
+        t.onclick = () => {
+            const on = !t.classList.contains("pmcfg-on");
+            t.classList.toggle("pmcfg-on", on);
+            t.setAttribute("aria-checked", String(on));
+            amostra.classList.toggle("pmcfg-etq-off", !on);
+            amb.mudarEtiqueta?.(e.tipo, { off: !on });
+        };
+        const volta = el("button", "pmcfg-volta", "↺");
+        volta.title = "Voltar ao normal";
+        volta.onclick = () => { amb.mudarEtiqueta?.(e.tipo, { off: false, nome: "" }); desenhar(); };
+        const l = el("div", "pmcfg-op pmcfg-op-larga", el("div", "pmcfg-info", amostra, el("div", "pmcfg-chave", e.descricao)), el("div", "pmcfg-campo", nome, t, volta));
+        l.dataset.busca = `etiqueta ${e.tipo} ${e.padrao} ${e.nome} ${e.descricao}`.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+        return l;
+    };
+
     function desenhar() {
         const ops = amb.opcoes();
         const cores = ops.filter(o => /^cor/i.test(o.chave)), resto = ops.filter(o => !/^cor/i.test(o.chave));
         const liga = resto.filter(o => o.tipo === "bool"), campos = resto.filter(o => o.tipo !== "bool");
+        const etqs = amb.etiquetas?.() ?? [];
         lista.replaceChildren(
+            ...etqs.length ? [el("div", "pmcfg-h", "Etiquetas: esconder e renomear")] : [], ...etqs.map(linhaEtiqueta),
             el("div", "pmcfg-h", "Liga / desliga"), ...liga.map(linha),
             el("div", "pmcfg-h", "Textos, palavras e números"), ...campos.map(linha),
             ...cores.length ? [el("div", "pmcfg-h", "Cores das etiquetas")] : [], ...cores.map(linha),
@@ -192,4 +228,8 @@ export const CONFIG_CSS = `
 .pmcfg-chave-liga.pmcfg-on::after { left: 19px; }
 .pmcfg-nada { color: #a49eb5; font-size: 13px; padding: 14px 8px; }
 .pmcfg-card [hidden] { display: none !important; }
+.pmcfg-etq { display: inline-block; font-size: 11px; font-weight: 800; letter-spacing: .02em; padding: 1px 7px; border-radius: 5px; background: color-mix(in srgb, var(--pmcfg-acc) 22%, #2a2633); color: #fff; margin-bottom: 2px; }
+.pmcfg-etq-off { opacity: .35; text-decoration: line-through; }
+.pmcfg-etq-nome { width: 150px; flex: 0 1 150px !important; }
+.pmcfg-in:disabled { opacity: .4; }
 `;
