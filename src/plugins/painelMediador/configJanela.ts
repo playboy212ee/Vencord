@@ -27,7 +27,8 @@ export type CampoExtra =
     | { tipo: "texto"; valor: string; placeholder?: string; titulo?: string; mudar(v: string): void; }
     | { tipo: "escolha"; valor: string; opcoes: [string, string][]; titulo?: string; mudar(v: string): void; }
     | { tipo: "botao"; rotulo: string; perigo?: boolean; acao(): void; }
-    | { tipo: "info"; texto: string; };
+    | { tipo: "info"; texto: string; }
+    | { tipo: "emoji"; titulo?: string; valor: string; opcoes: { codigo: string; nome: string; img?: string; }[]; mudar(v: string): void; };
 export interface LinhaExtra { nome: string; descricao?: string; campos: CampoExtra[]; }
 export interface SecaoExtra { titulo: string; ajuda?: string; vazio?: string; linhas: LinhaExtra[]; }
 
@@ -171,6 +172,29 @@ export function abrirConfig(amb: AmbienteConfig) {
     const linhaExtra = (x: LinhaExtra) => {
         const campos = x.campos.map(c => {
             if (c.tipo === "info") return el("span", "pmcfg-sub", c.texto);
+            if (c.tipo === "emoji") {
+                // botão com o emoji atual; clicando abre a grade para escolher
+                const mostrar = (v: string) => {
+                    const o = c.opcoes.find(x => x.codigo === v);
+                    if (!v) return el("span", "pmcfg-emj-txt", "auto");
+                    if (v === "-") return el("span", "pmcfg-emj-txt", "nenhum");
+                    if (o?.img) { const i = el("img", "pmcfg-emj-img"); i.src = o.img; i.alt = o.nome; return i; }
+                    return el("span", "pmcfg-emj-uni", v);
+                };
+                const bt = el("button", "pmcfg-emj", mostrar(c.valor));
+                bt.title = "Escolher emoji";
+                const grade = el("div", "pmcfg-emj-grade");
+                grade.hidden = true;
+                for (const o of [{ codigo: "", nome: "Automático (o plugin escolhe)" }, { codigo: "-", nome: "Nenhum" }, ...c.opcoes]) {
+                    const b = el("button", "pmcfg-emj-op" + (o.codigo === c.valor ? " pmcfg-sel" : ""), mostrar(o.codigo));
+                    b.title = o.nome;
+                    b.onclick = () => { c.mudar(o.codigo); desenhar(); };
+                    grade.append(b);
+                }
+                bt.onclick = () => { grade.hidden = !grade.hidden; };
+                const caixa = el("div", "pmcfg-emj-caixa", bt, grade);
+                return c.titulo ? el("label", "pmcfg-rot", el("span", "", c.titulo), caixa) : caixa;
+            }
             if (c.tipo === "botao") {
                 const b = el("button", "pmcfg-bt" + (c.perigo ? " pmcfg-bt-perigo" : ""), c.rotulo);
                 b.onclick = () => { c.acao(); desenhar(); };
@@ -246,6 +270,28 @@ export function abrirConfig(amb: AmbienteConfig) {
     return { redesenhar: () => { if (fundo.isConnected) desenhar(); } };
 }
 
+/** "a IA entendeu assim: ..." com Sim / Não. Fica por cima de tudo (até do .config) */
+export function perguntarEntendeu(texto: string): Promise<boolean> {
+    return new Promise(ok => {
+        const fundo = el("div", "pmcfg-fundo pmcfg-fundo-alto");
+        const sim = el("button", "pmcfg-bt", "✓ Sim, é isso. Ensinar");
+        const nao = el("button", "pmcfg-bt pmcfg-bt-perigo", "Não, vou explicar melhor");
+        const fim = (v: boolean) => { fundo.remove(); document.removeEventListener("keydown", tecla, true); ok(v); };
+        const tecla = (ev: KeyboardEvent) => { if (ev.key === "Escape") { ev.stopPropagation(); fim(false); } };
+        document.addEventListener("keydown", tecla, true);
+        sim.onclick = () => fim(true);
+        nao.onclick = () => fim(false);
+        const card = el("div", "pmcfg-card pmcfg-card-peq",
+            el("div", "pmcfg-tit", "A IA entendeu assim:"),
+            el("div", "pmcfg-entendeu", texto),
+            el("div", "pmcfg-sub", "Se estiver certo, confirme. Se não, volte e explique de outro jeito."),
+            el("div", "pmcfg-linha pmcfg-fim", nao, sim));
+        fundo.append(card);
+        document.body.append(fundo);
+        setTimeout(() => sim.focus(), 0);
+    });
+}
+
 export const CONFIG_CSS = `
 .pmcfg-fundo { position: fixed; inset: 0; z-index: 10050; background: rgb(0 0 0 / .55); display: flex; align-items: center; justify-content: center; font-family: var(--font-primary, "gg sans", sans-serif); }
 .pmcfg-card { --pmcfg-acc: #a78bfa; width: min(640px, calc(100vw - 32px)); max-height: min(86vh, 820px); display: flex; flex-direction: column; gap: 12px;
@@ -289,6 +335,21 @@ export const CONFIG_CSS = `
 .pmcfg-chave-liga.pmcfg-on::after { left: 19px; }
 .pmcfg-nada { color: #a49eb5; font-size: 13px; padding: 14px 8px; }
 .pmcfg-card [hidden] { display: none !important; }
+.pmcfg-fundo-alto { z-index: 10080; }
+.pmcfg-emj-caixa { position: relative; }
+.pmcfg-emj { min-width: 42px; height: 32px; display: inline-flex; align-items: center; justify-content: center; background: #0e0d12; border: 1px solid #ffffff1f; border-radius: 8px; cursor: pointer; color: #f2f0f7; padding: 0 6px; }
+.pmcfg-emj:hover { border-color: var(--pmcfg-acc); }
+.pmcfg-emj-img { width: 22px; height: 22px; object-fit: contain; }
+.pmcfg-emj-uni { font-size: 18px; line-height: 1; }
+.pmcfg-emj-txt { font-size: 11px; color: #a49eb5; }
+.pmcfg-emj-grade { position: absolute; right: 0; top: 36px; z-index: 5; width: 280px; max-height: 220px; overflow-y: auto; display: flex; flex-wrap: wrap; gap: 3px; padding: 6px;
+  background: #16141c; border: 1px solid color-mix(in srgb, var(--pmcfg-acc) 45%, transparent); border-radius: 10px; box-shadow: 0 10px 30px #000a; }
+.pmcfg-emj-op { width: 40px; height: 34px; display: inline-flex; align-items: center; justify-content: center; background: none; border: 1px solid transparent; border-radius: 7px; cursor: pointer; color: #f2f0f7; }
+.pmcfg-emj-op:hover { background: #ffffff12; }
+.pmcfg-emj-op.pmcfg-sel { border-color: var(--pmcfg-acc); }
+.pmcfg-card-peq { width: min(480px, calc(100vw - 32px)); }
+.pmcfg-entendeu { white-space: pre-wrap; background: #0e0d12; border: 1px solid #ffffff1a; border-radius: 9px; padding: 10px 12px; font-size: 14px; line-height: 1.45; }
+.pmcfg-fim { justify-content: flex-end; }
 .pmcfg-etq { display: inline-block; font-size: 11px; font-weight: 800; letter-spacing: .02em; padding: 1px 7px; border-radius: 5px; background: color-mix(in srgb, var(--pmcfg-acc) 22%, #2a2633); color: #fff; margin-bottom: 2px; }
 .pmcfg-etq-off { opacity: .35; text-decoration: line-through; }
 .pmcfg-etq-nome { width: 150px; flex: 0 1 150px !important; }

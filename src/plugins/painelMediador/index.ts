@@ -30,7 +30,7 @@ import { conferirPrint, type Laudo } from "./prints";
 import { lerModo, type Modo, porEmojis, regraVale, semDados, semMencoes, TIPOS_REGRA, type TipoRegra } from "./regrasIA";
 import { diferencas, lerCobranca, lerRecebido, type Recebido, referencia } from "./recebidos";
 import { type Pedacos, Sincronia } from "./sincronia";
-import { abrirConfig, type CampoExtra, CONFIG_CSS, type LinhaExtra, type SecaoExtra } from "./configJanela";
+import { abrirConfig, type CampoExtra, CONFIG_CSS, type LinhaExtra, perguntarEntendeu, type SecaoExtra } from "./configJanela";
 import { abrirJanelaQr, type Chave, fecharQr, imagemDoQr, lerValor, QR_CSS, reais } from "./qrJanela";
 import { ChannelStore, DraftType, EmojiStore, GuildChannelStore, GuildMemberStore, GuildStore, Menu, MessageActions, MessageStore, NavigationRouter, Parser, PermissionsBits, PermissionStore, React, ReadStateStore, RestAPI, SelectedChannelStore, SelectedGuildStore, showToast, UploadHandler, UserStore } from "@webpack/common";
 
@@ -392,6 +392,7 @@ const settings = definePluginSettings({
 
     /* ---- personalizar ---- */
     temaCor: { type: OptionType.STRING, description: "Cor de destaque do painel (vazio = cores originais). Mais fácil: digite .config no chat", default: "", onChange: () => aplicarCores() },
+    emojisAviso: { type: OptionType.STRING, description: "Emojis fixos dos avisos, por org (pelo .config)", default: "{}", hidden: true },
     orgsConfig: { type: OptionType.STRING, description: "Orgs adicionadas na mão no .config (IDs)", default: "", hidden: true },
     etiquetasCfg: { type: OptionType.STRING, description: "Etiquetas escondidas e renomeadas (pelo .config)", default: "{}", hidden: true },
     tamanhoQr: { type: OptionType.NUMBER, description: "Tamanho do QR Code Pix (pixels)", default: 236 },
@@ -2802,11 +2803,34 @@ function extrasDoConfig(canalAtual?: string): SecaoExtra[] {
     /* o que os mediadores ensinaram para a IA nesta org (vem do servidor) */
     const gAtual = atual?.guild_id;
     const lic = gAtual ? licoesCache[gAtual] : undefined;
+    // o rascunho fica guardado enquanto a janela redesenha (e se a IA não entendeu, dá para ajustar)
+    const rs = rascunhoEnsinar;
+    if (!gAtual) rs.onde = "todas";
+    const secEnsinar: SecaoExtra = {
+        titulo: "Ensinar a IA", ajuda: "Regra que não está escrita ou como agir numa situação. Vale para todos os mediadores da org (ou de todas).",
+        linhas: [{
+            nome: "Nova regra / situação", descricao: "Ex: Quando: \"perguntarem de gelo colocado\" · Faça: \"diga que não pode gelo colocado\"",
+            campos: [
+                { tipo: "texto", titulo: "Quando", valor: rs.sit, placeholder: "ex: falarem de habilidade errada", mudar: v => { rs.sit = v; } },
+                { tipo: "texto", titulo: "Faça", valor: rs.como, placeholder: "ex: peça para ele listar as habilidades", mudar: v => { rs.como = v; } },
+                { tipo: "escolha", titulo: "Vale", valor: rs.onde, opcoes: [...gAtual ? [["org", `só ${GuildStore.getGuild(gAtual)?.name ?? "esta org"}`] as [string, string]] : [], ["todas", "todas as orgs"]], mudar: v => { rs.onde = v; } },
+                {
+                    tipo: "botao", rotulo: "Ensinar", acao: () => {
+                        if (!rs.sit.trim() || !rs.como.trim()) { showToast({ text: "Preencha o Quando e o Faça", variant: "critical" }); return; }
+                        showToast({ text: "A IA está lendo…" } as any);
+                        ensinarComConfirmacao({ orgId: gAtual, org: gAtual ? GuildStore.getGuild(gAtual)?.name : undefined, todas: rs.onde === "todas", pergunta: rs.sit, explicacao: rs.como, correta: "" })
+                            .then(ok => { if (ok) { rs.sit = ""; rs.como = ""; cfgAberta?.redesenhar(); } })
+                            .catch(e => showToast({ text: e?.code === "HTTP_401" ? "Conecte a carteira primeiro (💼)" : e?.message || "Não deu para salvar", variant: "critical" }));
+                    }
+                }
+            ]
+        }]
+    };
     const secLicoes: SecaoExtra | null = !Array.isArray(lic) ? null : {
         titulo: "Correções da IA (só você vê)", ajuda: `O que os mediadores ensinaram para a IA${gAtual ? ` em ${GuildStore.getGuild(gAtual)?.name ?? "esta org"}` : ""}. Mude a resposta certa no campo (salva ao sair dele) ou apague.`,
         vazio: !gAtual ? "Digite .config dentro de um canal da org para ver." : lic === undefined ? "Carregando…" : lic === null ? "Conecte a carteira (💼) para ver." : "Nenhuma correção ainda.",
         linhas: (lic ?? []).map(l => ({
-            nome: `Pergunta: ${l.pergunta.slice(0, 80)}`, descricao: `${l.org_id === "*" ? "todas as orgs" : "esta org"}${l.quem ? ` · ensinada por ${l.quem}` : ""}`,
+            nome: `Quando: ${l.pergunta.slice(0, 80)}`, descricao: `${l.explicacao ? `Como agir: ${l.explicacao.slice(0, 200)} · ` : ""}${l.org_id === "*" ? "todas as orgs" : "esta org"}${l.quem ? ` · ensinada por ${l.quem}` : ""}`,
             campos: [{
                 tipo: "texto", titulo: "Resposta certa", valor: l.correta, mudar: v => {
                     if (!v || v === l.correta) return;
@@ -2821,11 +2845,30 @@ function extrasDoConfig(canalAtual?: string): SecaoExtra[] {
             }] as CampoExtra[]
         }))
     };
-    return [secSirenes, secOrgs, secVigias, secRegras, ...secLicoes ? [secLicoes] : [], secEtq, secRap];
+    /* emojis fixos dos avisos (da org aberta) */
+    const nitroE = !!(UserStore.getCurrentUser() as any)?.premiumType;
+    const opcoesEmoji = gAtual ? [
+        ...(EmojiStore.getGuildEmoji(gAtual) ?? []).filter((e: any) => e.available !== false && (nitroE || !e.animated))
+            .map((e: any) => ({ codigo: `<${e.animated ? "a" : ""}:${e.name}:${e.id}>`, nome: `:${e.name}:`, img: `https://cdn.discordapp.com/emojis/${e.id}.${e.animated ? "gif" : "webp"}?size=48` })),
+        ...UNICODE_EMOJIS.map(u => ({ codigo: u, nome: u }))
+    ] : [];
+    const cfgE = emojisAviso();
+    const secEmojis: SecaoExtra = {
+        titulo: "Emojis dos avisos", ajuda: gAtual ? `Emoji do começo e do fim de cada aviso em ${GuildStore.getGuild(gAtual)?.name ?? "esta org"}. "auto" = o plugin escolhe um do servidor.` : "",
+        vazio: "Digite .config dentro de um canal da org para escolher os emojis dela.",
+        linhas: gAtual ? AVISOS_EMOJI.map(([t, nome]): LinhaExtra => ({
+            nome, campos: [
+                { tipo: "emoji", titulo: "Começo", valor: cfgE[gAtual]?.[t]?.ini ?? "", opcoes: opcoesEmoji, mudar: v => mudarEmojiAviso(gAtual, t, "ini", v) },
+                { tipo: "emoji", titulo: "Fim", valor: cfgE[gAtual]?.[t]?.fim ?? "", opcoes: opcoesEmoji, mudar: v => mudarEmojiAviso(gAtual, t, "fim", v) }
+            ]
+        })) : []
+    };
+    return [secSirenes, secOrgs, secEmojis, secVigias, secRegras, secEnsinar, ...secLicoes ? [secLicoes] : [], secEtq, secRap];
 }
 
-interface LicaoIA { id: string; org_id: string; pergunta: string; correta: string; minha: boolean; quem?: string; }
+interface LicaoIA { id: string; org_id: string; pergunta: string; correta: string; explicacao?: string; minha: boolean; quem?: string; }
 const licoesCache: Record<string, LicaoIA[] | null> = {}; // org -> correções (null = sem login)
+const rascunhoEnsinar = { sit: "", como: "", onde: "org" };
 let cfgAberta: { redesenhar(): void; } | null = null;
 
 function abrirConfigPainel(canalAtual?: string) {
@@ -3694,8 +3737,37 @@ function emojiDoServidor(guildId: string | undefined, palavras: string[]): strin
     }
     return "";
 }
+/* ---------- emojis fixos de cada aviso (por org; "" = automático, "-" = nenhum) ---------- */
+const AVISOS_EMOJI: [string, string][] = [
+    ["aguarde", "⏳ Telas na frente"], ["entrando", "📞 Entrando agora"], ["resultado", "📋 Resultado da análise"], ["chave", "🔑 Manda tua chave"],
+    ["historico", "📸 Pedir histórico"], ["pix", "💸 Pix enviado"], ["reembolso", "↩ Reembolso"], ["wo", "⏱ Aviso de W.O."]
+];
+const UNICODE_EMOJIS = ["⏳", "⌛", "🕐", "✅", "☑️", "✔️", "💜", "💙", "💚", "❤️", "🖤", "🔥", "⭐", "✨", "🏆", "🎮", "🎯", "💸", "💰", "🔑", "📸", "📞", "📋", "⚠️", "🚨", "🙏", "👍", "👀", "😎", "🤝"];
+type EmojisAviso = Record<string, Record<string, { ini?: string; fim?: string; }>>;
+function emojisAviso(): EmojisAviso {
+    try { return JSON.parse(settings.store.emojisAviso || "{}") ?? {}; } catch { return {}; }
+}
+/** undefined = automático; "" = nenhum */
+function emojiFixo(guildId: string | undefined, tipo: string, pos: "ini" | "fim"): string | undefined {
+    const c = emojisAviso(), v = (guildId && c[guildId]?.[tipo]?.[pos]) || c["*"]?.[tipo]?.[pos];
+    if (!v) return undefined;
+    if (v === "-") return "";
+    // emoji de outro servidor sem Nitro sai como texto: usa o automático
+    const id = /^<a?:\w+:(\d+)>$/.exec(v)?.[1];
+    if (id && !(UserStore.getCurrentUser() as any)?.premiumType && !(EmojiStore.getGuildEmoji(guildId) ?? []).some((e: any) => e.id === id)) return undefined;
+    return v;
+}
+function mudarEmojiAviso(guildId: string, tipo: string, pos: "ini" | "fim", v: string) {
+    const c = emojisAviso();
+    const t = (c[guildId] ??= {})[tipo] ??= {};
+    if (v) t[pos] = v; else delete t[pos];
+    if (!Object.keys(t).length) delete c[guildId][tipo];
+    if (!Object.keys(c[guildId]).length) delete c[guildId];
+    settings.store.emojisAviso = JSON.stringify(c);
+}
+
 function textoAguarde(n: number, guildId?: string): string {
-    const esp = emojiDoServidor(guildId, EMOJI_ESPERA), fim = emojiDoServidor(guildId, EMOJI_FIM);
+    const esp = emojiFixo(guildId, "aguarde", "ini") ?? emojiDoServidor(guildId, EMOJI_ESPERA), fim = emojiFixo(guildId, "aguarde", "fim") ?? emojiDoServidor(guildId, EMOJI_FIM);
     // título curto em negrito + uma frase de conversa + posição em letra miúda; sorteia o jeito de falar para não parecer robô
     const um = (xs: string[]) => xs[Math.floor(Math.random() * xs.length)];
     const [titulo, frase] = n <= 0 ? [
@@ -3748,15 +3820,18 @@ const aviso = (key: string, message: any, rotulo: string, cor: string, texto: ()
 
 const sorteia = (xs: string[]) => xs[Math.floor(Math.random() * xs.length)];
 const guildDe = (m: any): string | undefined => (ChannelStore.getChannel(m.channel_id) as any)?.guild_id;
-/** frase + emoji do servidor no fim (se tiver) */
-const comEmoji = (frase: string, guildId?: string) => { const e = emojiDoServidor(guildId, EMOJI_FIM); return e ? `${frase} ${e}` : frase; };
+/** frase + emoji no começo (só se escolheu) e no fim (o escolhido, ou um do servidor) */
+const comEmoji = (frase: string, guildId: string | undefined, tipo: string) => {
+    const ini = emojiFixo(guildId, tipo, "ini") ?? "", fim = emojiFixo(guildId, tipo, "fim") ?? emojiDoServidor(guildId, EMOJI_FIM);
+    return `${ini ? ini + " " : ""}${frase}${fim ? " " + fim : ""}`;
+};
 
 function textoChave(m: any) {
-    return comEmoji(`<@${m.author.id}> ${sorteia(["manda tua chave pix aí que já faço teu pagamento", "me passa tua chave pix pra eu te pagar", "cadê tua chave pix? manda aí que já pago"])}`, guildDe(m));
+    return comEmoji(`<@${m.author.id}> ${sorteia(["manda tua chave pix aí que já faço teu pagamento", "me passa tua chave pix pra eu te pagar", "cadê tua chave pix? manda aí que já pago"])}`, guildDe(m), "chave");
 }
 function textoPixEnviado(m: any, valor?: number) {
     const v = valor ? `de R$ ${reais(valor)} ` : "";
-    return comEmoji(`<@${m.author.id}> ${sorteia([`pix ${v}enviado, confere aí`, `mandei teu pix ${v}agora, vê se caiu`, `já caiu o pix ${v}aí? acabei de mandar`])}`, guildDe(m));
+    return comEmoji(`<@${m.author.id}> ${sorteia([`pix ${v}enviado, confere aí`, `mandei teu pix ${v}agora, vê se caiu`, `já caiu o pix ${v}aí? acabei de mandar`])}`, guildDe(m), "pix");
 }
 function textoReembolso(m: any) {
     const f = filas[m.channel_id], quem = `<@${m.author.id}> `;
@@ -3765,21 +3840,21 @@ function textoReembolso(m: any) {
         : f?.hist?.[m.author.id]?.chave || extrairChave(textoComEncaminhadas(m))?.valor
             ? sorteia(["beleza, já vou fazer teu reembolso", "tranquilo, vou fazer teu reembolso agora", "certo, já faço teu reembolso"])
             : sorteia(["beleza, manda tua chave pix que já faço teu reembolso", "tranquilo, me passa tua chave pix pro reembolso", "certo, manda a chave pix que eu devolvo"]);
-    return comEmoji(quem + frase, guildDe(m));
+    return comEmoji(quem + frase, guildDe(m), "reembolso");
 }
 function textoHistorico(m: any) {
     const pede = sorteia(["recebi tua chave, agora manda o print do teu histórico", "falta só o print do histórico pra eu te pagar", "chave ok, me manda o print do histórico da partida"]);
-    return comEmoji(`<@${m.author.id}> ${pede}\nNo Free Fire: **Perfil** → clica na **setinha** → **Histórico**, tira print e manda aqui`, guildDe(m));
+    return comEmoji(`<@${m.author.id}> ${pede}\nNo Free Fire: **Perfil** → clica na **setinha** → **Histórico**, tira print e manda aqui`, guildDe(m), "historico");
 }
 function textoEntrando(m: any) {
-    return comEmoji(sorteia(["Entrando na call agora, já tô aí", "Tô entrando agora, só um segundo", "Já tô entrando na call"]), guildDe(m));
+    return comEmoji(sorteia(["Entrando na call agora, já tô aí", "Tô entrando agora, só um segundo", "Já tô entrando na call"]), guildDe(m), "entrando");
 }
 function textoResultado(st: Status, m: any) {
     const abre = sorteia(["Terminei a análise aqui.", "Pronto, análise feita.", "Conferi tudo aqui."]);
     const fim = st === "vencedor" ? sorteia(["Deu **vitória**, já vou setar.", "Resultado: **vitória**, vou setar aqui."])
         : st === "wo" ? sorteia(["Deu **W.O.**", "Resultado: **W.O.**"])
         : sorteia(["Deu **SS**.", "Resultado: **SS**."]);
-    return comEmoji(`${abre} ${fim}`, guildDe(m));
+    return comEmoji(`${abre} ${fim}`, guildDe(m), "resultado");
 }
 
 /* ---------- aviso de W.O. (minutos por org) ---------- */
@@ -3800,7 +3875,7 @@ function salvarWoDaOrg(guildId: string, min: number) {
 }
 function textoWo(userId: string, guildId?: string) {
     const min = minutosWo(guildId);
-    return comEmoji(`<@${userId}> ${sorteia([`se não entrar em ${min} min vou ter que dar W.O., beleza?`, `tô te esperando, se não aparecer em ${min} min é W.O.`, `entra aí, se em ${min} min não tiver aqui vou dar W.O.`])}`, guildId);
+    return comEmoji(`<@${userId}> ${sorteia([`se não entrar em ${min} min vou ter que dar W.O., beleza?`, `tô te esperando, se não aparecer em ${min} min é W.O.`, `entra aí, se em ${min} min não tiver aqui vou dar W.O.`])}`, guildId, "wo");
 }
 async function avisarWo(channelId: string, userId: string, messageId?: string) {
     const canal: any = ChannelStore.getChannel(channelId);
@@ -3946,9 +4021,10 @@ async function perguntarIA(message: any): Promise<string> {
         pergunta: semDados(textoComEncaminhadas(message)) || "(o jogador mandou só uma imagem, sem texto)", quem: nomeDe(message.author.id, canal.guild_id),
         org: GuildStore.getGuild(canal.guild_id)?.name, orgId: canal.guild_id,
         tipo: [modo.linha ?? modo.modo, modo.gelo && `gelo ${modo.gelo}`, canal.name].filter(Boolean).join(", "),
-        regras, emojis: emojis.map(e => e.name),
+        regras, emojis: emojis.map(e => e.name), situacao: situacaoDoJogador(message),
         conversa: msgs.filter(m => m.id !== message.id).slice(-15).map(m => ({
-            quem: m.author?.id === eu ? "Mediador" : m.author?.bot ? "Bot" : nomeDe(m.author?.id, canal.guild_id) ?? "Jogador", texto: semDados(textoDoBot(m)).trim().slice(0, 400)
+            quem: m.author?.id === eu ? "Mediador" : m.author?.bot ? "Bot" : nomeDe(m.author?.id, canal.guild_id) ?? "Jogador",
+            texto: [semDados(textoDoBot(m)).trim().slice(0, 400), !m.author?.bot && temImagem(m) && "[mandou uma imagem]"].filter(Boolean).join(" ")
         })).filter(x => x.texto)
     });
     return porEmojis(r.texto, emojis);
@@ -4089,6 +4165,30 @@ const menuMensagem: NavContextMenuPatchCallback = (children, { message }: any) =
 
 /** solto = não é pergunta: o botão só aparece com o mouse em cima da mensagem, sem ocupar espaço */
 /** ensinar a IA: a resposta certa fica guardada no servidor e vale para todos os mediadores da org */
+/** a IA diz o que entendeu; só guarda se você confirmar. true = guardou */
+async function ensinarComConfirmacao(corpo: { orgId?: string; org?: string; todas: boolean; pergunta: string; errada?: string; correta: string; explicacao: string; }): Promise<boolean> {
+    const r = await ambiente.api("POST", "/api/ia/entender", corpo);
+    if (!await perguntarEntendeu(String(r?.texto ?? ""))) return false;
+    await ambiente.api("POST", "/api/ia/licoes", corpo);
+    showToast({ text: corpo.todas ? "A IA aprendeu (vale em todas as orgs)" : `A IA aprendeu: vale para todos os mediadores de ${corpo.org ?? "esta org"}`, variant: "success" });
+    return true;
+}
+
+/** o que o jogador já mandou nesta fila (para a IA pedir só o que falta) */
+function situacaoDoJogador(message: any): string {
+    const f = filas[message.channel_id], id = message.author?.id;
+    if (!f || !id) return "";
+    const h = f.hist?.[id] ?? {}, sim = (b: any) => b ? "sim" : "não";
+    const linhas = [
+        `Já mandou print do histórico (imagem): ${sim(h.img || temImagem(message))}`,
+        `Já mandou chave Pix: ${sim(h.chave || extrairChave(textoComEncaminhadas(message))?.valor)}`,
+        f.vencedor ? `O bot já definiu o vencedor: ${sim(true)}${f.vencedor.ids.includes(id) ? " (é este jogador)" : " (é o outro jogador)"}` : "",
+        `A fila já foi paga pelo mediador: ${f.pago ? f.pago.saindo ? "o Pix está saindo agora" : "sim" : "não"}`,
+        f.v ? "O mediador já deu a vitória nesta fila" : ""
+    ];
+    return linhas.filter(Boolean).join("\n");
+}
+
 /* ---------- mensagens que a IA enviou: embaixo delas fica "✏ Corrigir IA" (todo mundo da org usa a correção) ---------- */
 const IA_ENV_KEY = "PainelMediador_iaEnviadas";
 let iaEnviadas: Record<string, { p: string; e: string; }> = {}; // id da mensagem da IA -> pergunta do jogador e o que a IA disse
@@ -4112,7 +4212,8 @@ function anotarIaEnviada(message: any, texto: string) {
 function CorrigirIA({ message }: { message: any; }) {
     const info = iaEnviadas[message.id];
     const [aberto, setAberto] = React.useState(false);
-    const [certa, setCerta] = React.useState(info?.e ?? "");
+    const [certa, setCerta] = React.useState((info?.e ?? "").replace(/<a?:(\w+):\d+>/g, ":$1:"));
+    const [explica, setExplica] = React.useState("");
     const [todas, setTodas] = React.useState(false);
     const [estado, setEstado] = React.useState<"" | "salvando" | "ok">("");
     const [erro, setErro] = React.useState("");
@@ -4121,30 +4222,37 @@ function CorrigirIA({ message }: { message: any; }) {
     if (!aberto) return React.createElement("div", { className: "pm-ia-linha" },
         React.createElement("button", { className: "pm-vitoria pm-iabt", title: "A IA errou? Ensine a resposta certa: todos os mediadores desta org passam a usar", onClick: () => setAberto(true) }, "✏ Corrigir IA"));
     const ensinar = async () => {
-        const c = certa.trim();
-        if (!c || c === info.e.trim()) { setErro("Escreva como seria a resposta certa."); return; }
+        const c = certa.trim(), x = explica.trim();
+        const igual = c === info.e.replace(/<a?:(\w+):\d+>/g, ":$1:").trim();
+        if (!x && (!c || igual)) { setErro("Mude a resposta ou explique a situação."); return; }
         setEstado("salvando"); setErro("");
         const canal: any = ChannelStore.getChannel(message.channel_id);
         try {
-            await ambiente.api("POST", "/api/ia/licoes", {
-                orgId: canal?.guild_id, org: GuildStore.getGuild(canal?.guild_id)?.name, todas, pergunta: info.p, errada: info.e, correta: c
+            const guardou = await ensinarComConfirmacao({
+                orgId: canal?.guild_id, org: GuildStore.getGuild(canal?.guild_id)?.name, todas, pergunta: info.p, errada: info.e, correta: igual ? "" : c, explicacao: x
             });
-            showToast({ text: todas ? "A IA aprendeu (vale em todas as orgs)" : `A IA aprendeu: vale para todos os mediadores de ${GuildStore.getGuild(canal?.guild_id)?.name ?? "esta org"}`, variant: "success" });
-            setEstado("ok");
+            // não era isso: continua aberto para explicar de novo
+            setEstado(guardou ? "ok" : "");
         } catch (e: any) {
             setEstado("");
             setErro(e?.code === "HTTP_401" ? "Conecte a carteira primeiro (botão 💼)." : e?.message || "Não deu para salvar. Tente de novo.");
         }
     };
     return React.createElement("div", { className: "pm-ia pm-ia-corrigir" },
-        React.createElement("div", { className: "pm-ia-tit" }, "Ensinar a IA: como seria a resposta certa?"),
-        React.createElement("div", { className: "pm-ia-sub" }, `Pergunta: ${info.p.slice(0, 160)}`),
-        React.createElement("textarea", { className: "pm-ia-area", value: certa, rows: 3, onChange: (e: any) => setCerta(e.target.value), onKeyDown: (e: any) => e.stopPropagation() }),
+        React.createElement("div", { className: "pm-ia-tit" }, "Ensinar a IA"),
+        React.createElement("div", { className: "pm-ia-sub" }, `Mensagem do jogador: ${info.p.slice(0, 160)}`),
+        React.createElement("div", { className: "pm-ia-sub" }, "Explique a situação (como ela deve agir):"),
+        React.createElement("textarea", {
+            className: "pm-ia-area", value: explica, rows: 3, onChange: (e: any) => setExplica(e.target.value), onKeyDown: (e: any) => e.stopPropagation(),
+            placeholder: "Ex: quando o jogador disser que ganhou, veja se ele já mandou o print do histórico. Se já mandou, peça só a chave Pix. Se não, peça o print."
+        }),
+        React.createElement("div", { className: "pm-ia-sub" }, "Resposta certa (opcional, deixe como está se só quer explicar):"),
+        React.createElement("textarea", { className: "pm-ia-area", value: certa, rows: 2, onChange: (e: any) => setCerta(e.target.value), onKeyDown: (e: any) => e.stopPropagation() }),
         React.createElement("label", { className: "pm-ia-todas" },
             React.createElement("input", { type: "checkbox", checked: todas, onChange: (e: any) => setTodas(e.target.checked) }),
             " Vale para todas as orgs (não só esta)"),
         React.createElement("div", { className: "pm-ia-linha" },
-            React.createElement("button", { className: "pm-vitoria pm-iabt", disabled: estado === "salvando", onClick: ensinar }, estado === "salvando" ? "Salvando..." : "Ensinar"),
+            React.createElement("button", { className: "pm-vitoria pm-iabt", disabled: estado === "salvando", onClick: ensinar }, estado === "salvando" ? "A IA está lendo..." : "Ensinar"),
             React.createElement("button", { className: "pm-vitoria pm-iabt", disabled: estado === "salvando", onClick: () => { setAberto(false); setErro(""); } }, "Cancelar"),
             erro && React.createElement("span", { className: "pm-ia-erro" }, erro)));
 }
