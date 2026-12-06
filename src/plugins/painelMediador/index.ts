@@ -3112,11 +3112,15 @@ function nomeDaTecla(ev: KeyboardEvent): string {
     if (!f && ev.ctrlKey && !ev.altKey && !ev.shiftKey && "ACVXZYF".includes(base)) return "";
     return [...mods, base].join("+");
 }
-let gravandoTecla = false, ultimaTecla = 0;
+let ultimaTecla = 0;
+/** o campo de gravar atalho está em foco (a tecla é para ele) */
+const gravandoTecla = () => !!(document.activeElement as HTMLElement)?.classList?.contains("pm-rap-tecla");
 function usarAtalho(nome: string, ev: Event) {
-    if (!nome || gravandoTecla || !settings.store.respostasRapidas) return;
+    // gravando um atalho no formulário: a tecla é para o campo
+    if (!nome || gravandoTecla()) return;
     const r = respostas.find(x => x.tecla === nome);
     if (!r) return;
+    log(`atalho ${nome}: ${rotuloResposta(r).slice(0, 30)}`);
     ev.preventDefault(); ev.stopPropagation();
     if (Date.now() - ultimaTecla < 700) return; // segurou a tecla: manda uma vez só
     ultimaTecla = Date.now();
@@ -3125,16 +3129,16 @@ function usarAtalho(nome: string, ev: Event) {
 const teclaGlobal = (ev: KeyboardEvent) => { if (!ev.repeat) usarAtalho(nomeDaTecla(ev), ev); };
 const mouseGlobal = (ev: MouseEvent) => { if (ev.button !== 0 && ev.button !== 2) usarAtalho(MOUSE_NOME[ev.button] ?? "", ev); };
 // botão do lado do mouse também faz "voltar/avançar" ao soltar: segura quando ele é um atalho
-const mouseSolta = (ev: MouseEvent) => { const n = MOUSE_NOME[ev.button]; if (n && !gravandoTecla && respostas.some(x => x.tecla === n)) { ev.preventDefault(); ev.stopPropagation(); } };
+const mouseSolta = (ev: MouseEvent) => { const n = MOUSE_NOME[ev.button]; if (n && !gravandoTecla() && respostas.some(x => x.tecla === n)) { ev.preventDefault(); ev.stopPropagation(); } };
 function ligarAtalhos() {
-    document.addEventListener("keydown", teclaGlobal, true);
-    document.addEventListener("mousedown", mouseGlobal, true);
-    document.addEventListener("mouseup", mouseSolta, true);
+    window.addEventListener("keydown", teclaGlobal, true);
+    window.addEventListener("mousedown", mouseGlobal, true);
+    window.addEventListener("mouseup", mouseSolta, true);
 }
 function desligarAtalhos() {
-    document.removeEventListener("keydown", teclaGlobal, true);
-    document.removeEventListener("mousedown", mouseGlobal, true);
-    document.removeEventListener("mouseup", mouseSolta, true);
+    window.removeEventListener("keydown", teclaGlobal, true);
+    window.removeEventListener("mousedown", mouseGlobal, true);
+    window.removeEventListener("mouseup", mouseSolta, true);
 }
 
 /** reserva, se o encaixe na caixa de mensagem (patches) parar de funcionar */
@@ -3180,8 +3184,8 @@ function formResposta(inicial: Resposta | null, salvar: (r: Resposta) => void, c
     atalho.placeholder = "Atalho (opcional) — clique e aperte F1, F2… ou botão do mouse";
     atalho.value = tecla;
     atalho.title = "Clique aqui e aperte a tecla. Apagar: Backspace";
-    atalho.onfocus = () => { gravandoTecla = true; atalho.placeholder = "Aperte F1, F2, Ctrl+1… ou o botão do lado do mouse"; };
-    atalho.onblur = () => { gravandoTecla = false; atalho.placeholder = "Atalho (opcional) — clique e aperte F1, F2… ou botão do mouse"; };
+    atalho.onfocus = () => { atalho.placeholder = "Aperte F1, F2, Ctrl+1… ou o botão do lado do mouse"; };
+    atalho.onblur = () => { atalho.placeholder = "Atalho (opcional) — clique e aperte F1, F2… ou botão do mouse"; };
     atalho.onkeydown = ev => {
         ev.preventDefault(); ev.stopPropagation();
         if (ev.key === "Escape" || ev.key === "Enter" || ev.key === "Tab") { atalho.blur(); return; }
