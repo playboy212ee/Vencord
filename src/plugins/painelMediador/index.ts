@@ -3228,8 +3228,9 @@ function textoAguarde(n: number, guildId?: string): string {
     // título curto em negrito + uma frase de conversa + posição em letra miúda; sorteia o jeito de falar para não parecer robô
     const um = (xs: string[]) => xs[Math.floor(Math.random() * xs.length)];
     const [titulo, frase] = n <= 0 ? [
-        "Você é o próximo!",
-        um(["Tô fechando uma análise aqui e já entro na sua, só um minutinho", "Termino essa aqui e já pulo pra sua, segura aí", "Já já chego na sua, tô finalizando a de agora"])
+        // nenhuma outra na frente: não fala de fila nem de outra análise
+        "Já vou na sua!",
+        um(["Aguarda só um pouquinho que já entro", "Só um minutinho que já tô indo", "Segura aí que já já eu entro"])
     ] : n === 1 ? [
         "Só 1 na sua frente",
         um(["Tô terminando essa e logo entro na sua", "Falta só uma antes da sua, já já chego aí", "Termino essa aqui e a próxima é a sua"])
