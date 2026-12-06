@@ -1682,6 +1682,49 @@ function etiquetasCfg(): EtiquetaCfg {
     try { return JSON.parse(settings.store.etiquetasCfg || "{}") ?? {}; } catch { return {}; }
 }
 
+/* ---------- etiquetas na mão: botão direito no canal ---------- */
+const ETQ_CANAL_KEY = "PainelMediador_etqCanal";
+let etqCanal: Record<string, { add?: string[]; del?: string[]; }> = {};
+const salvarEtqCanal = () => DataStore.set(ETQ_CANAL_KEY, etqCanal).catch(e => log("erro ao salvar etiquetas do canal", e));
+const CLS_DA: Record<string, string> = { hack: "golpe", pagando: "pago pm-tag-pagando", reembolsando: "pago pm-tag-pagando", reembolsado: "pago", erroPix: "reembolso" };
+function etiquetaManual(tipo: string): Etiqueta {
+    const e = ETIQUETAS.find(x => x.tipo === tipo);
+    const txt = tipo === "golpe" ? "⚠ GOLPE?" : tipo === "hack" ? "⚠ HACK?" : tipo === "pago" ? "PAGO ✓" : tipo === "reembolsado" ? "REEMBOLSADO ✓" : e?.base || tipo.toUpperCase();
+    // k igual ao das automáticas, para o tipo (e o nome do .config) bater
+    const k = ["pendente", "tela", "aqui", "ss", "vencedor", "wo", "jogo"].includes(tipo) ? "st-" + tipo : tipo === "hack" ? "golpe" : tipo === "pagar" ? "timer" : tipo === "pagando" ? "pago"
+        : ["reembolsando", "reembolsado"].includes(tipo) ? "dev" : tipo;
+    return { k, txt, cls: "pm-tag-" + (CLS_DA[tipo] ?? tipo), dica: "Colocada na mão (botão direito no canal)" };
+}
+function mudarEtqCanal(channelId: string, tipo: string, colocar: boolean) {
+    const m = etqCanal[channelId] ?? {};
+    m.add = (m.add ?? []).filter(x => x !== tipo);
+    m.del = (m.del ?? []).filter(x => x !== tipo);
+    // colocar: tira do "escondidas" e, se não estiver aparecendo sozinha, coloca na mão
+    if (colocar) { if (!etiquetasDoCanal(channelId).some(t => tipoDaEtiqueta(t) === tipo)) m.add.push(tipo); }
+    else m.del.push(tipo);
+    if (!m.add.length) delete m.add;
+    if (!m.del.length) delete m.del;
+    if (m.add || m.del) etqCanal[channelId] = m; else delete etqCanal[channelId];
+    salvarEtqCanal(); atualizar();
+}
+const nomeDaEtq = (tipo: string) => etiquetasCfg()[tipo]?.nome?.trim() || ETIQUETAS.find(e => e.tipo === tipo)?.base || tipo;
+
+const menuEtiquetas: NavContextMenuPatchCallback = (children, { channel }: any) => {
+    if (!channel?.guild_id || channel.type === 4) return;
+    const agora = etiquetasDoCanal(channel.id), tipos = agora.map(tipoDaEtiqueta);
+    const tirar = agora.map(t => {
+        const tipo = tipoDaEtiqueta(t);
+        return React.createElement(Menu.MenuItem, { id: `pm-etq-tirar-${tipo}`, key: "t" + tipo, label: `✕ ${t.txt}`, action: () => mudarEtqCanal(channel.id, tipo, false) });
+    });
+    const colocar = ETIQUETAS.filter(e => e.tipo !== "troco" && !tipos.includes(e.tipo)).map(e =>
+        React.createElement(Menu.MenuItem, { id: `pm-etq-por-${e.tipo}`, key: "p" + e.tipo, label: nomeDaEtq(e.tipo), action: () => mudarEtqCanal(channel.id, e.tipo, true) }));
+    const tem = !!etqCanal[channel.id];
+    children.push(React.createElement(Menu.MenuItem, { id: "pm-etq", label: "Etiquetas" },
+        React.createElement(Menu.MenuItem, { id: "pm-etq-por", label: "Colocar etiqueta" }, ...colocar),
+        ...tirar.length ? [React.createElement(Menu.MenuItem, { id: "pm-etq-tirar", label: "Tirar etiqueta" }, ...tirar)] : [],
+        ...tem ? [React.createElement(Menu.MenuItem, { id: "pm-etq-limpar", label: "Voltar ao automático", action: () => { delete etqCanal[channel.id]; salvarEtqCanal(); atualizar(); } })] : []));
+};
+
 function etiquetasDoCanal(id: string): Etiqueta[] {
     const out: Etiqueta[] = [];
     const a = analises.find(x => x.channelId === id);
@@ -1742,11 +1785,14 @@ function etiquetasDoCanal(id: string): Etiqueta[] {
         if (f.round && s.tagRound) out.push({ k: "round", txt: "ROUND", cls: "pm-tag-round" });
     }
     if (settings.store.tagJogo && !a && emJogo(id)) out.unshift({ k: "st-jogo", txt: "EM JOGO", cls: "pm-tag-jogo", dica: "Os dois pagaram e a partida está rolando" });
+    // colocadas e tiradas na mão (botão direito no canal)
+    const man = etqCanal[id];
+    for (const tipo of man?.add ?? []) if (!out.some(t => tipoDaEtiqueta(t) === tipo)) out.push(etiquetaManual(tipo));
     // escondidas e renomeadas no .config
     const cfg = etiquetasCfg(), finais: Etiqueta[] = [], renomeadas = new Set<Etiqueta>();
     for (const t of out) {
         const tipo = tipoDaEtiqueta(t), c = cfg[tipo];
-        if (c?.off) continue;
+        if (c?.off || man?.del?.includes(tipo)) continue;
         const nome = c?.nome?.trim(), base = ETIQUETAS.find(e => e.tipo === tipo)?.base;
         if (nome && base && t.txt.includes(base)) { t.txt = t.txt.replace(base, nome); renomeadas.add(t); }
         finais.push(t);
@@ -2945,7 +2991,7 @@ const desenharPainel = seguro("desenharPainel", () => {
 const marcarCanais = seguro("marcarCanais", () => {
     agendado = false;
     seguro("botão respostas", botaoRapidasNaBarra)();
-    const ids = new Set([...analises.map(a => a.channelId), ...Object.keys(filas), ...(seguro("filas não vistas", filasNaoVistas)() ?? []).map(x => x.id)]);
+    const ids = new Set([...analises.map(a => a.channelId), ...Object.keys(filas), ...(seguro("filas não vistas", filasNaoVistas)() ?? []).map(x => x.id), ...Object.keys(etqCanal)]);
 
     document.querySelectorAll<HTMLElement>(".pm-tags").forEach(c => {
         if (!ids.has(c.dataset.canal!)) c.remove();
@@ -4059,7 +4105,7 @@ export default definePlugin({
         },
         "user-profile-actions": menuGolpe,
         // botão direito no canal -> Regras da IA; na mensagem -> Responder com IA
-        "channel-context": (children: any[], props: any) => { menuRegras(children, props); menuCanalVigia(children, props); },
+        "channel-context": (children: any[], props: any) => { menuRegras(children, props); menuCanalVigia(children, props); menuEtiquetas(children, props); },
         // botão direito no servidor -> Trocar comando de vitória
         "guild-context": menuOrg,
         "thread-context": menuRegras,
@@ -4170,6 +4216,7 @@ export default definePlugin({
             // antes era uma fila só (objeto); agora é uma lista
             const vg = await DataStore.get<VigiaFila[] | VigiaFila | null>(VIGIA_KEY);
             vigias = Array.isArray(vg) ? vg : vg ? [vg] : [];
+            etqCanal = (await DataStore.get<typeof etqCanal>(ETQ_CANAL_KEY)) ?? {};
             lidos = (await DataStore.get<Record<string, number>>(LIDOS_KEY)) ?? {};
             // versões antigas guardavam só o texto (string)
             const salvas = ((await DataStore.get<any[]>(RAPIDAS_KEY)) ?? [])
