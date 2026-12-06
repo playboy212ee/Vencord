@@ -3353,10 +3353,20 @@ const marcarCanais = seguro("marcarCanais", () => {
                 if (pix && pix !== ENVIANDO) {
                     s.title = (t.dica ? t.dica + " · " : "") + "Clique: ver o Pix · Botão direito para apagar";
                     s.style.cursor = "pointer";
-                    s.addEventListener("click", ev => {
-                        ev.preventDefault(); ev.stopPropagation();
+                    // o item do canal do Discord pega o clique: escuta antes dele (captura) e no apertar do botão
+                    let aberto = 0;
+                    const abrir = (ev: Event) => {
+                        if ((ev as MouseEvent).button !== 0) return;
+                        ev.preventDefault(); ev.stopPropagation(); (ev as any).stopImmediatePropagation?.();
+                        if (Date.now() - aberto < 800) return;
+                        aberto = Date.now();
+                        log(`abrindo o Pix ${pix} da etiqueta PAGO`);
+                        showToast({ text: "Abrindo o Pix…" } as any);
                         verPix(ambiente, pix).catch(e => showToast({ text: e?.message || "Não deu para abrir o Pix", variant: "critical" }));
-                    });
+                    };
+                    s.addEventListener("pointerdown", abrir, true);
+                    s.addEventListener("mousedown", abrir, true);
+                    s.addEventListener("click", ev => { ev.preventDefault(); ev.stopPropagation(); }, true);
                 }
                 s.addEventListener("contextmenu", ev => {
                     ev.preventDefault(); ev.stopPropagation();
