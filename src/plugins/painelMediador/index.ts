@@ -248,6 +248,11 @@ const settings = definePluginSettings({
         description: "Se o OUTRO jogador falar isso, o tempo de pagar para",
         default: "tela,telas,meet,call,análise,analise,paguei,pago,comprovante"
     },
+    botaoAguarde: {
+        type: OptionType.BOOLEAN,
+        description: "Mostrar botão 'Avisar quantas telas tem na frente' na mensagem que pediu tela/análise",
+        default: true
+    },
     botaoVitoria: {
         type: OptionType.BOOLEAN,
         description: "Mostrar botão 'Setar vitória' embaixo de prints na fila",
@@ -3198,6 +3203,44 @@ function BotaoVitoria({ message }: { message: any; }) {
         React.createElement("button", { className: "pm-vitoria", onClick: clicar, disabled: !!estado && estado !== "erro" }, rotulo));
 }
 
+/* ================= avisar quantas telas tem na frente ================= */
+/** quantas análises pendentes estão antes desta (a que você está atendendo conta) */
+function telasNaFrente(channelId: string): number {
+    const pend = ordenadas().filter(x => (x.status ?? "pendente") === "pendente");
+    const i = pend.findIndex(x => x.channelId === channelId);
+    return i >= 0 ? i : pend.length;
+}
+function textoAguarde(n: number): string {
+    if (n <= 0) return "⏳ **Aguarde, jogador!**\n> Você é o **próximo** da fila de análises. Já já eu entro na sua! 🙏";
+    if (n === 1) return "⏳ **Aguarde, jogador!**\n> Tem **1 análise** na sua frente. Assim que eu terminar ela, entro na sua! 🙏";
+    if (n <= 3) return `⏳ **Aguarde, jogador!**\n> Estou com algumas análises agora e tem **${n} na sua frente**. Logo chego na sua! 🙏`;
+    return `⏳ **Aguarde, jogador!**\n> Neste momento estou **sobrecarregado de análises** e tem **${n} na sua frente**.\n> Fica tranquilo que a sua está na fila, assim que liberar eu entro! 🙏`;
+}
+
+function BotaoAguarde({ message }: { message: any; }) {
+    const [estado, setEstado] = React.useState<"" | "enviando" | "ok" | "erro">("");
+    const n = telasNaFrente(message.channel_id);
+    const clicar = async () => {
+        if (estado === "enviando" || estado === "ok") return;
+        setEstado("enviando");
+        const canal: any = ChannelStore.getChannel(message.channel_id);
+        try {
+            // conta de novo na hora de enviar: a fila pode ter andado
+            await sendMessage(message.channel_id, { content: textoAguarde(telasNaFrente(message.channel_id)) }, true, {
+                messageReference: { guild_id: canal?.guild_id, channel_id: message.channel_id, message_id: message.id }
+            } as any);
+            setEstado("ok");
+        } catch (e) {
+            setEstado("erro");
+            log("erro ao avisar telas na frente", e);
+        }
+    };
+    const rotulo = estado === "ok" ? "✓ Avisado" : estado === "erro" ? "Erro (log)" : estado === "enviando" ? "Enviando…"
+        : n ? `⏳ Avisar: ${n} na frente` : "⏳ Avisar: é o próximo";
+    return React.createElement("div", { style: { display: "flex" } },
+        React.createElement("button", { className: "pm-vitoria pm-aguarde", onClick: clicar, disabled: estado === "enviando" || estado === "ok" }, rotulo));
+}
+
 /* ================= cobrar nova sala ================= */
 const salvarNovaSala = () => DataStore.set(SALA_KEY, novaSala).catch(e => log("erro ao salvar valor da nova sala", e));
 
@@ -3572,6 +3615,8 @@ const CSS = `
   padding: 0 7px; font-size: 10px; line-height: 16px; font-weight: 700; cursor: pointer; }
 .pm-vitoria:hover:not(:disabled) { background: #3ba55c22; }
 .pm-vitoria:disabled { opacity: .6; cursor: default; }
+.pm-aguarde { border-color: #a78bfa !important; color: #c4b5fd !important; }
+.pm-aguarde:hover:not(:disabled) { background: #a78bfa22 !important; }
 .pm-print { align-self: center; margin-top: 3px; border: 1px solid; border-radius: 99px; padding: 0 8px; font-size: 11px; line-height: 17px; font-weight: 700; cursor: default; }
 .pm-print-vitoria { color: #3ddc84; } .pm-print-derrota { color: #ff6b6b; } .pm-print-antigo, .pm-print-conferir { color: #ffd23f; }
 .pm-iabt { color: #a78bfa; border-color: #a78bfa; }
@@ -3781,7 +3826,13 @@ export default definePlugin({
             if (props.isMessageSnapshot || !m) return null;
             const fila = ehFila(ChannelStore.getChannel(m.channel_id)), botoes: any[] = [];
             const ia = podeIA(m) && React.createElement(BotaoIA, { key: "ia", message: m, solto: !(fila && ehPergunta(textoComEncaminhadas(m))) });
-            if (!fila) return ia || null;
+            // mensagem que pediu a tela/análise (ou o jogador pedindo de novo): avisa quantas tem na frente
+            const an = settings.store.botaoAguarde && analises.find(a => a.channelId === m.channel_id && (a.status ?? "pendente") === "pendente");
+            const aguarde = an && m.author?.id !== minhaConta() && (m.id === an.messageId
+                || !m.author?.bot && temPalavra(textoComEncaminhadas(m), settings.store.palavrasAnalise))
+                && React.createElement(BotaoAguarde, { key: "ag", message: m });
+            if (!fila) return aguarde || ia ? React.createElement("div", { style: { display: "flex", flexWrap: "wrap", gap: "6px" } }, aguarde || null, ia || null) : null;
+            if (aguarde) botoes.push(aguarde);
             if (settings.store.botaoVitoria && !m.author?.bot && temImagem(m))
                 botoes.push(React.createElement(BotaoVitoria, { key: "v", message: m }));
             if (settings.store.conferirPrints && !m.author?.bot && m.author?.id !== minhaConta() && imagemDoPrint(m))
