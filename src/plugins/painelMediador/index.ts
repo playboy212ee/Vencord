@@ -3305,6 +3305,15 @@ function textoPixEnviado(m: any, valor?: number) {
     const v = valor ? `de R$ ${reais(valor)} ` : "";
     return comEmoji(`<@${m.author.id}> ${sorteia([`pix ${v}enviado, confere aí`, `mandei teu pix ${v}agora, vê se caiu`, `já caiu o pix ${v}aí? acabei de mandar`])}`, guildDe(m));
 }
+function textoReembolso(m: any) {
+    const f = filas[m.channel_id], quem = `<@${m.author.id}> `;
+    const frase = Object.values(f?.dev ?? {}).includes("pago")
+        ? sorteia(["reembolso enviado, confere aí", "mandei teu reembolso, vê se caiu", "já fiz teu reembolso, confere aí"])
+        : f?.hist?.[m.author.id]?.chave || extrairChave(textoComEncaminhadas(m))?.valor
+            ? sorteia(["beleza, já vou fazer teu reembolso", "tranquilo, vou fazer teu reembolso agora", "certo, já faço teu reembolso"])
+            : sorteia(["beleza, manda tua chave pix que já faço teu reembolso", "tranquilo, me passa tua chave pix pro reembolso", "certo, manda a chave pix que eu devolvo"]);
+    return comEmoji(quem + frase, guildDe(m));
+}
 function textoEntrando(m: any) {
     return comEmoji(sorteia(["Entrando na call agora, já tô aí", "Tô entrando agora, só um segundo", "Já tô entrando na call"]), guildDe(m));
 }
@@ -3967,10 +3976,20 @@ export default definePlugin({
                 } else if (settings.store.botoesAviso)
                     telaBts.push(aviso("res", m, `📋 Mandar resultado (${STATUS_TEXTO[st]})`, "#23a55a", () => textoResultado(st, m)));
             }
-            if (!fila) return telaBts.length || ia ? React.createElement("div", { style: { display: "flex", flexWrap: "wrap", gap: "6px" } }, ...telaBts, ia || null) : null;
-            botoes.push(...telaBts);
             const jogador = !m.author?.bot && m.author?.id !== minhaConta();
             const f = filas[m.channel_id];
+            // pediu reembolso (fila ou ticket): responde pedindo a chave ou avisando que vai fazer / já fez
+            if (settings.store.botoesAviso && jogador && temPalavra(textoComEncaminhadas(m), settings.store.palavrasReembolso, "inicio"))
+                telaBts.push(aviso("rb", m, Object.values(f?.dev ?? {}).includes("pago") ? "↩ Reembolso enviado" : "↩ Reembolso", "#f0b232", () => textoReembolso(m)));
+            if (!fila) {
+                // ticket e outros canais: QR / Pix pela carteira na chave do jogador
+                if (settings.store.botaoQr && jogador) {
+                    const chave = extrairChave(textoComEncaminhadas(m));
+                    if (chave?.valor) telaBts.push(React.createElement(BotaoQr, { key: "q", message: m, chave }));
+                }
+                return telaBts.length || ia ? React.createElement("div", { style: { display: "flex", flexWrap: "wrap", gap: "6px" } }, ...telaBts, ia || null) : null;
+            }
+            botoes.push(...telaBts);
             if (settings.store.botoesAviso && jogador) {
                 // print do histórico de quem ainda não mandou chave
                 if (temImagem(m) && !f?.pago && !f?.hist?.[m.author.id]?.chave)
