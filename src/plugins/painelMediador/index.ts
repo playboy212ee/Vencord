@@ -1190,6 +1190,20 @@ function processarFila(m: any) {
         agendarConversa(m.channel_id, 0);
         filas[m.channel_id] = filaNova(filas[m.channel_id], { ini: agora });
     }
+    // o bot mandou o cartão de cobrança de novo: é outra partida no mesmo tópico (mesmo sem fechar nem mudar o número)
+    const velha = filas[m.channel_id];
+    if (velha && autor.bot && COBRANCA_RE.test(textoDoBot(m))) {
+        const ultimoUso = Math.max(velha.pago?.em ?? 0, velha.v?.em ?? 0, velha.timer?.inicio ?? 0, velha.vencedor?.em ?? 0, velha.cobrar?.em ?? 0);
+        // já tinha partida rolando/paga antes deste cartão (e não é o mesmo cartão chegando de novo)
+        if (ultimoUso && ultimoUso < agora - 60_000 && agora > (velha.ini ?? 0) + 60_000) {
+            log(`#${canal?.name}: cartão de cobrança novo -> outra partida no mesmo tópico, fila zerada`);
+            contarPartida(m.channel_id);
+            agendarConversa(m.channel_id, 0);
+            filas[m.channel_id] = filaNova(undefined, { ini: agora, nome: canal?.name });
+        }
+    }
+    // mensagem de antes desta fila começar (história da partida anterior carregando): não conta
+    if (filas[m.channel_id]?.ini && agora < filas[m.channel_id].ini! - 1000) return;
     const f: Fila = filas[m.channel_id] ??= { hist: {}, ...(topicoFechou[m.channel_id] ? { ini: topicoFechou[m.channel_id] } : {}) };
     if (canal?.name) f.nome = nomeDaPartida(f.nome, canal.name);
     let mudou = false;
