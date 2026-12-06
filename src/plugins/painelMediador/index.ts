@@ -481,7 +481,8 @@ interface Fila {
     marcado?: boolean;                               // te marcaram nessa aposta
     mencs?: number[];
     telaPor?: string[];                              // jogadores que pediram tela/análise nesta partida
-    perdeuTela?: string[];                           // desses, os que pediram RV depois (perderam o direito de tela)                                // quando te marcaram (as depois da sua última resposta contam para a sirene)
+    perdeuTela?: string[];                           // desses, os que pediram RV depois (perderam o direito de tela)
+    liberou?: { por: string; em: number; };          // o adversário disse "pode pagar": liberou o pagamento do outro                                // quando te marcaram (as depois da sua última resposta contam para a sirene)
     jog?: string[];                                  // os 2 jogadores
     modo?: string;                                   // "1x1", "2x2"... (para a IA saber quais regras valem)
     gelo?: "infinito" | "normal";
@@ -1385,6 +1386,17 @@ function processarFila(m: any) {
         if (f.rvPor && f.rvPor !== autor.id) f.timer.liberado = f.timer.inicio;
         log(`#${canal?.name}: histórico + chave recebidos, prazo começou`);
         mudou = true;
+    }
+
+    // "pode pagar aí adm", "libera", "paga ele": quem não está recebendo liberou o pagamento do outro
+    if (texto && !autor.bot && autor.id !== eu && LIBERA_RE.test(texto.toLowerCase()) && !f.pago) {
+        const recebe = f.timer?.autor ?? Object.entries(f.hist).find(([k, h]) => k !== autor.id && h.chave)?.[0];
+        if (recebe && recebe !== autor.id) {
+            f.liberou = { por: autor.id, em: agora };
+            if (f.timer && !f.timer.parado && !f.timer.liberado) f.timer.liberado = agora;
+            log(`#${canal?.name}: ${autor.username} liberou o pagamento ("${texto.slice(0, 30)}")`);
+            mudou = true;
+        }
     }
 
     // o outro jogador pediu tela/meet/call -> para o prazo
@@ -4224,6 +4236,9 @@ async function ensinarComConfirmacao(corpo: { orgId?: string; org?: string; toda
     return true;
 }
 
+/** "pode pagar", "pd pagar", "libera o pix", "paga ele", "pode mandar o pix pra ele" */
+const LIBERA_RE = /\b(pode|podi|pd|ja pode|já pode)\s+(pagar|paga|mandar o pix|fazer o pix|liberar)\b|\blibera(r|do)?\b[^.!?]{0,20}\b(pix|pagamento|ele|ela|o cara|a mina)\b|\bpaga\s+(ele|ela|o cara|a mina|o mano|a mana)\b|\bpode liberar\b/;
+
 /** o que o jogador já mandou nesta fila (para a IA pedir só o que falta) */
 function situacaoDoJogador(message: any): string {
     const f = filas[message.channel_id], id = message.author?.id;
@@ -4237,7 +4252,14 @@ function situacaoDoJogador(message: any): string {
         f.v ? "O mediador já deu a vitória nesta fila" : "",
         `Este jogador pediu tela/análise nesta partida: ${sim(f.telaPor?.includes(id))}`,
         f.telaPor?.some(x => x !== id) ? "O adversário pediu tela/análise nesta partida: sim" : "",
-        f.perdeuTela?.includes(id) ? "Este jogador pediu tela e DEPOIS pediu RV: a RV pode acontecer, mas ele perdeu o direito da tela que pediu" : ""
+        f.perdeuTela?.includes(id) ? "Este jogador pediu tela e DEPOIS pediu RV: a RV pode acontecer, mas ele perdeu o direito da tela que pediu" : "",
+        // o outro jogador também conta: quem mandou print + chave é quem vai receber
+        ...Object.entries(f.hist ?? {}).filter(([k]) => k !== id).map(([k, o]) =>
+            `O adversário (${nomeDe(k, (ChannelStore.getChannel(message.channel_id) as any)?.guild_id) ?? "outro jogador"}) já mandou print do histórico: ${sim(o.img)}; chave Pix: ${sim(o.chave)}`),
+        f.liberou ? `${f.liberou.por === id ? "Este jogador" : "O adversário"} disse que pode pagar (liberou o pagamento de quem ganhou)` : "",
+        // quem está liberando não é quem recebe (o "pode pagar?" de quem ganhou é pergunta)
+        LIBERA_RE.test(textoComEncaminhadas(message).toLowerCase()) && !h.chave && Object.entries(f.hist ?? {}).some(([k, o]) => k !== id && o.chave)
+            ? "ESTA mensagem é o jogador liberando o pagamento do adversário (ele não está pedindo para receber)" : ""
     ];
     return linhas.filter(Boolean).join("\n");
 }
