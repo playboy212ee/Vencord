@@ -184,7 +184,8 @@ export function abrirConfig(amb: AmbienteConfig) {
                 s.onchange = () => { c.mudar(s.value); desenhar(); };
                 return c.titulo ? el("label", "pmcfg-rot", el("span", "", c.titulo), s) : s;
             }
-            const i = el("input", "pmcfg-in pmcfg-curto");
+            // texto comprido (ex: resposta certa da IA) vira caixa maior
+            const i = c.valor.length > 40 ? el("textarea", "pmcfg-in pmcfg-area") : el("input", "pmcfg-in pmcfg-curto");
             i.value = c.valor;
             i.placeholder = c.placeholder ?? "";
             if (c.titulo) { i.title = c.titulo; i.setAttribute("aria-label", c.titulo); }
