@@ -1620,6 +1620,26 @@ function registrarPix(p: Pagamento) {
     } else marcarPago(p.fila_canal, p.valor_cents / 100, p.id, !terminou);
 }
 
+/** filas marcadas PAGO por um Pix da carteira de outra partida (tópico reaproveitado): tira a marca para a fila voltar a "Pagar" */
+async function limparPagosDeOutraPartida() {
+    if (!await ambiente.ligada().catch(() => false)) return;
+    const suspeitas = Object.entries(filas).filter(([, f]) => f.pago?.pix && f.pago.pix !== ENVIANDO && !f.pago.saindo);
+    const tiradas: string[] = [];
+    for (const [canal, f] of suspeitas) {
+        const nomeAgora = (ChannelStore.getChannel(canal) as any)?.name ?? f.nome ?? "";
+        let p: Pagamento | null = null;
+        try { p = await ambiente.api("GET", `/api/pagamentos/${f.pago!.pix}`); } catch { continue; } // não achou (outra conta): deixa como está
+        if (!p?.fila_nome || !numeroDaFila(p.fila_nome) || !numeroDaFila(nomeAgora)) continue;
+        if (numeroDaFila(p.fila_nome) !== numeroDaFila(nomeAgora)) {
+            log(`#${nomeAgora}: PAGO era do Pix de ${p.fila_nome} (${p.jogador_nome}), outra partida -> tirado`);
+            desfazerPago(canal);
+            tiradas.push(nomeAgora);
+        }
+        await new Promise(r => setTimeout(r, 300)); // sem pressa: não sobrecarrega o servidor
+    }
+    if (tiradas.length) showToast({ text: `${tiradas.length} fila(s) estavam como PAGO com Pix de outra partida. Tirei a marca: confira a aba Pagar`, variant: "critical" });
+}
+
 /** sem resposta, ou o Discord fechou no meio do envio: pergunta ao servidor se o Pix existe */
 async function recuperarEnvios() {
     for (const [canal, f] of Object.entries(filas)) {
@@ -4854,6 +4874,8 @@ export default definePlugin({
         ligarAtalhos();
         setTimeout(seguro("pague aqui aberto", conferirPagueAqui), 4000);
         setTimeout(verificarCanais, 5000);
+        // PAGO que ficou de outra partida do mesmo tópico (antes da correção): confere e tira
+        setTimeout(() => limparPagosDeOutraPartida().catch(e => log("erro ao conferir pagos antigos", e)), 12_000);
         conferidorPix = setInterval(() => {
             if (Object.keys(pixCarteira).length) conferirPix().catch(e => log("erro ao conferir Pix", e));
             recuperarEnvios().catch(e => log("erro ao recuperar envio", e));
