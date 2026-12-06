@@ -1585,6 +1585,12 @@ function registrarPix(p: Pagamento) {
         salvarPix();
     }
     if (!p.fila_canal) return;
+    // tópico reaproveitado: o Pix é da partida anterior desse canal (ex: 2-00-207), não da de agora (2-00-179)
+    const nomeAgora = filas[p.fila_canal]?.nome ?? (ChannelStore.getChannel(p.fila_canal) as any)?.name ?? "";
+    if (p.fila_nome && nomeAgora && numeroDaFila(p.fila_nome) && numeroDaFila(nomeAgora) && numeroDaFila(p.fila_nome) !== numeroDaFila(nomeAgora)) {
+        log(`Pix ${p.id} é de ${p.fila_nome}, o canal agora é ${nomeAgora}: não marca esta partida`);
+        return;
+    }
     if (reembolso) {
         const f = filas[p.fila_canal] ??= { hist: {}, nome: p.fila_nome ?? undefined };
         // tentou de novo: o que tinha falhado sai da conta
