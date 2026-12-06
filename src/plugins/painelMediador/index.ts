@@ -2013,7 +2013,11 @@ function canalFechado(id: string): boolean {
     const c: any = ChannelStore.getChannel(id);
     if (!c) return true;
     const meta = c.threadMetadata ?? c.thread_metadata;
-    return !!(meta?.archived || meta?.locked);
+    if (meta?.archived || meta?.locked) return true;
+    // sumiu para você (tiraram o cargo / a permissão de ver): a fila acabou
+    // (tópico não entra aqui: tópico privado pode não "ter permissão" pelo canal pai e mesmo assim você está nele; para tópico vale arquivar/tirar você)
+    try { if (c.guild_id && (c.type === 0 || c.type === 5) && !PermissionStore.can(PermissionsBits.VIEW_CHANNEL, c)) return true; } catch { }
+    return false;
 }
 
 /**
@@ -2112,6 +2116,9 @@ function aplicarPedaco(k: string, v: string | null, primeira = false) {
     switch (tipo) {
         case "fi": {
             if (x === null && !filas[a]) return;
+            // dado de antes desta fila começar (partida anterior do mesmo tópico): o outro PC ainda tinha, aqui não volta
+            const quando = x && typeof x === "object" ? Number(x.em ?? x.inicio ?? 0) : 0;
+            if (quando && inicioDaFila(a) && quando < inicioDaFila(a) - 60_000) return;
             const nome: string = (ChannelStore.getChannel(a) as any)?.name ?? num;
             const f: any = filas[a] ??= { hist: {}, nome: SO_PAGAR_RE.test(nome) ? `partida-${num}` : nome };
             if (x === null && campo === "hist") f.hist = {}; else por(f, campo);
@@ -2150,7 +2157,8 @@ function valePedaco(k: string): boolean {
         // o mesmo canal é usado em várias partidas: só vale a partida de agora
         case "fi": {
             const c: any = ChannelStore.getChannel(a);
-            return !canalFechado(a) && !canalNaoFila(c) && (SO_PAGAR_RE.test(c.name) || numeroDaFila(c.name) === num) && (!filas[a]?.nome || numeroDaFila(filas[a].nome!) === num);
+            // canal que sumiu para você: nada dele volta pela sincronização
+            return !!c && !canalFechado(a) && !canalNaoFila(c) && (SO_PAGAR_RE.test(c.name) || numeroDaFila(c.name) === num) && (!filas[a]?.nome || numeroDaFila(filas[a].nome!) === num);
         }
         case "an": case "tk": return !canalFechado(a);
         case "li": return !!ChannelStore.getChannel(num);
