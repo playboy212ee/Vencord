@@ -264,10 +264,20 @@ const settings = definePluginSettings({
         description: "Comando que o botão 'Setar vitória' responde",
         default: ".v"
     },
+    sireneMarcacao: {
+        type: OptionType.BOOLEAN,
+        description: "Sirene quando te marcam várias vezes na mesma fila sem você responder",
+        default: false
+    },
     sireneMarcacoes: {
         type: OptionType.NUMBER,
-        description: "Sirene quando te marcam X vezes na mesma fila sem você responder (0 = desligado)",
+        description: "Quantas marcações sem resposta para tocar a sirene",
         default: 3
+    },
+    sireneVigia: {
+        type: OptionType.BOOLEAN,
+        description: "Sirene quando te tiram de uma fila de mediadores vigiada",
+        default: true
     },
     botoesAviso: {
         type: OptionType.BOOLEAN,
@@ -1190,7 +1200,7 @@ function processarFila(m: any) {
     }
 
     // te marcaram X vezes sem você responder: sirene (só mensagem nova, não as que carregam ao abrir)
-    const x = Number(settings.store.sireneMarcacoes) || 0;
+    const x = settings.store.sireneMarcacao ? Number(settings.store.sireneMarcacoes) || 3 : 0;
     if (x > 0 && eu && canal && autor.id !== eu && !autor.bot && Date.now() - agora < 120_000 && (m.mentions ?? []).some((u: any) => (u?.id ?? u) === eu)) {
         f.mencs = [...(f.mencs ?? []).filter(t => t > (f.resp ?? 0) && t !== agora), agora].slice(-30);
         mudou = true;
@@ -2730,14 +2740,55 @@ function extrasDoConfig(canalAtual?: string): SecaoExtra[] {
             ...respostas.map((r, i) => ({ nome: rotuloResposta(r).slice(0, 60), descricao: [`comando: ${comandoDe(r, i)}`, r.tecla && `atalho: ${r.tecla}`].filter(Boolean).join(" · "), campos: [] as CampoExtra[] }))
         ]
     };
-    return [secOrgs, secVigias, secRegras, secEtq, secRap];
+    /* sirenes: o que toca, ligada ou desligada, e testar */
+    const liga = (k: "somAlerta" | "sireneVigia" | "sireneMarcacao"): CampoExtra => ({
+        tipo: "escolha", valor: settings.store[k] ? "1" : "", opcoes: [["1", "🔊 Ligada"], ["", "🔇 Desligada"]], mudar: v => { settings.store[k] = !!v; }
+    });
+    const testar: CampoExtra = { tipo: "botao", rotulo: "▶ Testar", acao: () => sirene() };
+    const secSirenes: SecaoExtra = {
+        titulo: "Sirenes", ajuda: "Cada sirene liga e desliga sozinha. ▶ Testar toca o som uma vez.",
+        linhas: [
+            { nome: "Te tiraram da fila de mediadores", descricao: "Toca 2 vezes quando você sai de uma fila vigiada (Filas vigiadas, abaixo)", campos: [liga("sireneVigia"), testar] },
+            {
+                nome: "Te marcaram várias vezes", descricao: "Mesma fila, sem você responder. Responder na fila zera a conta", campos: [liga("sireneMarcacao"),
+                    { tipo: "escolha", titulo: "Com", valor: String(Number(settings.store.sireneMarcacoes) || 3), opcoes: ["2", "3", "4", "5", "7", "10"].map(n => [n, `${n} marcações`] as [string, string]), mudar: v => { settings.store.sireneMarcacoes = Number(v); } },
+                    testar]
+            },
+            { nome: "Canal de renovação / Pague aqui abriu", descricao: "Junto com o alerta no meio da tela", campos: [liga("somAlerta"), testar] }
+        ]
+    };
+    /* o que os mediadores ensinaram para a IA nesta org (vem do servidor) */
+    const gAtual = atual?.guild_id;
+    const lic = gAtual ? licoesCache[gAtual] : undefined;
+    const secLicoes: SecaoExtra = {
+        titulo: "Correções da IA", ajuda: `O que os mediadores ensinaram para a IA${gAtual ? ` em ${GuildStore.getGuild(gAtual)?.name ?? "esta org"}` : ""}. Para ensinar: ✏ Corrigir na resposta da IA.`,
+        vazio: !gAtual ? "Digite .config dentro de um canal da org para ver." : lic === undefined ? "Carregando…" : lic === null ? "Conecte a carteira (💼) para ver." : "Nenhuma correção ainda.",
+        linhas: (lic ?? []).map(l => ({
+            nome: l.pergunta.slice(0, 80), descricao: `✔ ${l.correta.slice(0, 160)}${l.org_id === "*" ? " · todas as orgs" : ""}`,
+            campos: l.minha ? [{
+                tipo: "botao", rotulo: "Apagar", perigo: true, acao: () => {
+                    ambiente.api("POST", `/api/ia/licoes/${l.id}/apagar`, {}).then(() => { licoesCache[gAtual!] = (licoesCache[gAtual!] ?? []).filter(x => x.id !== l.id); cfgAberta?.redesenhar(); })
+                        .catch(e => showToast({ text: e?.message || "Não deu para apagar", variant: "critical" }));
+                }
+            }] as CampoExtra[] : [{ tipo: "info", texto: "de outro mediador" }] as CampoExtra[]
+        }))
+    };
+    return [secSirenes, secOrgs, secVigias, secRegras, secLicoes, secEtq, secRap];
 }
+
+interface LicaoIA { id: string; org_id: string; pergunta: string; correta: string; minha: boolean; }
+const licoesCache: Record<string, LicaoIA[] | null> = {}; // org -> correções (null = sem login)
+let cfgAberta: { redesenhar(): void; } | null = null;
 
 function abrirConfigPainel(canalAtual?: string) {
     const def = settings.def as Record<string, any>, store = settings.store as Record<string, any>;
+    // correções da IA desta org: busca no servidor e redesenha quando chegar
+    const g = canalAtual ? (ChannelStore.getChannel(canalAtual) as any)?.guild_id : undefined;
+    if (g) ambiente.api("GET", `/api/ia/licoes?org=${g}`).then((l: LicaoIA[]) => { licoesCache[g] = Array.isArray(l) ? l : []; cfgAberta?.redesenhar(); })
+        .catch(() => { licoesCache[g] = null; cfgAberta?.redesenhar(); });
     const tipos: Record<number, "bool" | "texto" | "numero"> = { [OptionType.BOOLEAN]: "bool", [OptionType.STRING]: "texto", [OptionType.NUMBER]: "numero" };
-    abrirConfig({
-        opcoes: () => Object.entries(def).filter(([k, d]) => tipos[d.type] && k !== "temaCor" && !d.hidden)
+    cfgAberta = abrirConfig({
+        opcoes: () => Object.entries(def).filter(([k, d]) => tipos[d.type] && !["temaCor", "somAlerta", "sireneVigia", "sireneMarcacao", "sireneMarcacoes"].includes(k) && !d.hidden)
             .map(([k, d]) => ({ chave: k, tipo: tipos[d.type], descricao: d.description ?? "", valor: store[k], padrao: d.default })),
         mudar: (k, v) => {
             store[k] = v;
@@ -3845,7 +3896,7 @@ async function perguntarIA(message: any): Promise<string> {
     log(`IA em #${canal.name}: ${[modo.linha ?? modo.modo ?? "tipo não identificado", modo.gelo && `gelo ${modo.gelo}`].filter(Boolean).join(", ")} | regras: ${regras.map(x => `${x.nome} (${x.texto.length} letras, ${x.imgs.length} imagens)`).join("; ")}`);
     const r = await ambiente.api("POST", "/api/ia", {
         pergunta: semDados(textoComEncaminhadas(message)) || "(o jogador mandou só uma imagem, sem texto)", quem: nomeDe(message.author.id, canal.guild_id),
-        org: GuildStore.getGuild(canal.guild_id)?.name,
+        org: GuildStore.getGuild(canal.guild_id)?.name, orgId: canal.guild_id,
         tipo: [modo.linha ?? modo.modo, modo.gelo && `gelo ${modo.gelo}`, canal.name].filter(Boolean).join(", "),
         regras, emojis: emojis.map(e => e.name),
         conversa: msgs.filter(m => m.id !== message.id).slice(-15).map(m => ({
@@ -3856,7 +3907,7 @@ async function perguntarIA(message: any): Promise<string> {
 }
 
 /** fica fora da tela: você pode ir para outra conversa enquanto a IA responde */
-interface PedidoIA { estado?: "pensando" | "enviando" | "ok"; texto?: string; erro?: string; }
+interface PedidoIA { estado?: "pensando" | "enviando" | "ok"; texto?: string; erro?: string; ultima?: string; corrigindo?: boolean; } // ultima = o que a IA respondeu (para corrigir depois de enviar)
 const pedidosIA = new Map<string, PedidoIA>();
 function mudarIA(message: any, x: PedidoIA | null) {
     if (x) pedidosIA.set(message.id, x); else pedidosIA.delete(message.id);
@@ -3876,7 +3927,7 @@ async function enviarIA(message: any, texto: string) {
         await sendMessage(message.channel_id, { content: texto }, true, {
             messageReference: { guild_id: canal?.guild_id, channel_id: message.channel_id, message_id: message.id }
         } as any);
-        mudarIA(message, { estado: "ok" });
+        mudarIA(message, { estado: "ok", ultima: texto });
     } catch (e) {
         log("erro ao enviar resposta da IA", e);
         falhaIA(message, { texto, erro: "Não deu para enviar. Tente de novo." });
@@ -3944,8 +3995,7 @@ function conferirUma(v: VigiaFila, m: any) {
     const agora = estouNaLista(m);
     if (m.id !== v.messageId) v.messageId = m.id; // o bot mandou a fila de novo
     if (v.estava && !agora) {
-        sirene();
-        setTimeout(sirene, 3200);
+        if (settings.store.sireneVigia) { sirene(); setTimeout(sirene, 3200); }
         const canal: any = ChannelStore.getChannel(v.channelId);
         showToast({ text: `Te tiraram da fila de mediadores${canal ? ` (#${canal.name})` : ""}`, variant: "critical" });
         try { new Notification("Te tiraram da fila", { body: canal ? `#${canal.name} · ${GuildStore.getGuild(canal.guild_id)?.name ?? ""}` : "Fila de mediadores" }); } catch { }
@@ -3989,8 +4039,51 @@ const menuMensagem: NavContextMenuPatchCallback = (children, { message }: any) =
 };
 
 /** solto = não é pergunta: o botão só aparece com o mouse em cima da mensagem, sem ocupar espaço */
+/** ensinar a IA: a resposta certa fica guardada no servidor e vale para todos os mediadores da org */
+function CorrigirIA({ message, errada }: { message: any; errada: string; }) {
+    const [certa, setCerta] = React.useState(errada);
+    const [todas, setTodas] = React.useState(false);
+    const [salvando, setSalvando] = React.useState(false);
+    const [erro, setErro] = React.useState("");
+    const atual = pedidosIA.get(message.id) ?? {};
+    const voltar = () => mudarIA(message, { ...atual, corrigindo: false });
+    const ensinar = async () => {
+        const c = certa.trim();
+        if (!c || c === errada.trim()) { setErro("Escreva como seria a resposta certa."); return; }
+        setSalvando(true); setErro("");
+        const canal: any = ChannelStore.getChannel(message.channel_id);
+        try {
+            await ambiente.api("POST", "/api/ia/licoes", {
+                orgId: canal?.guild_id, org: GuildStore.getGuild(canal?.guild_id)?.name, todas,
+                pergunta: semDados(textoComEncaminhadas(message)) || "(imagem)", errada, correta: c
+            });
+            showToast({ text: todas ? "A IA aprendeu (vale em todas as orgs)" : `A IA aprendeu (vale para todos os mediadores de ${GuildStore.getGuild(canal?.guild_id)?.name ?? "esta org"})`, variant: "success" });
+            // ainda não tinha enviado: a resposta certa fica pronta para enviar
+            mudarIA(message, atual.estado === "ok" ? { estado: "ok", ultima: c } : { texto: c });
+        } catch (e: any) {
+            setSalvando(false);
+            setErro(e?.code === "HTTP_401" ? "Conecte a carteira primeiro (botão 💼)." : e?.message || "Não deu para salvar. Tente de novo.");
+        }
+    };
+    return React.createElement("div", { className: "pm-ia pm-ia-corrigir" },
+        React.createElement("div", { className: "pm-ia-tit" }, "Ensinar a IA: como seria a resposta certa?"),
+        React.createElement("textarea", { className: "pm-ia-area", value: certa, rows: 3, onChange: (e: any) => setCerta(e.target.value), onKeyDown: (e: any) => e.stopPropagation() }),
+        React.createElement("label", { className: "pm-ia-todas" },
+            React.createElement("input", { type: "checkbox", checked: todas, onChange: (e: any) => setTodas(e.target.checked) }),
+            " Vale para todas as orgs (não só esta)"),
+        React.createElement("div", { className: "pm-ia-linha" },
+            React.createElement("button", { className: "pm-vitoria pm-iabt", disabled: salvando, onClick: ensinar }, salvando ? "Salvando..." : "Ensinar"),
+            React.createElement("button", { className: "pm-vitoria pm-iabt", disabled: salvando, onClick: voltar }, "Cancelar"),
+            erro && React.createElement("span", { className: "pm-ia-erro" }, erro)));
+}
+
 function BotaoIA({ message, solto }: { message: any; solto: boolean; }) {
-    const { estado, texto, erro } = pedidosIA.get(message.id) ?? {};
+    const { estado, texto, erro, ultima, corrigindo } = pedidosIA.get(message.id) ?? {};
+    if (corrigindo && (texto || ultima)) return React.createElement(CorrigirIA, { message, errada: (estado === "ok" ? ultima : texto) ?? "" });
+    // já enviou: dá para corrigir o que a IA respondeu
+    if (estado === "ok" && ultima) return React.createElement("div", { className: "pm-ia-linha" },
+        React.createElement("button", { className: "pm-vitoria pm-iabt", disabled: true }, "✓ Respondido"),
+        React.createElement("button", { className: "pm-vitoria pm-iabt", title: "A IA errou? Ensine a resposta certa (vale para a org toda)", onClick: () => mudarIA(message, { estado, ultima, corrigindo: true }) }, "✏ Corrigir IA"));
     const bt = (rotulo: string, onClick: () => void) => React.createElement("button", { key: rotulo, className: "pm-vitoria pm-iabt", onClick, disabled: !!estado }, rotulo);
     const aviso = erro && React.createElement("span", { className: "pm-ia-erro" }, erro);
     if (!texto || estado) return React.createElement("div", { className: solto && !estado && !erro ? "pm-ia-solto" : "pm-ia-linha" },
@@ -3999,7 +4092,7 @@ function BotaoIA({ message, solto }: { message: any; solto: boolean; }) {
         React.createElement("div", null, Parser.parse(texto, true, { channelId: message.channel_id })),
         React.createElement("div", { className: "pm-ia-linha" },
             bt("Enviar", () => enviarIA(message, texto)), bt("Editar", () => { insertTextIntoChatInputBox(texto); mudarIA(message, null); }),
-            bt("Outra", () => responderIA(message)), bt("Fechar", () => mudarIA(message, null)), aviso));
+            bt("Outra", () => responderIA(message)), bt("✏ Corrigir", () => mudarIA(message, { texto, corrigindo: true })), bt("Fechar", () => mudarIA(message, null)), aviso));
 }
 
 /* ================= print conferido ================= */
@@ -4115,6 +4208,9 @@ const CSS = `
 .pm-ia-solto { position: absolute; right: 16px; bottom: 2px; z-index: 1; opacity: 0; }
 [id^="chat-messages-"]:hover .pm-ia-solto, .pm-ia-solto:focus-within { opacity: 1; }
 .pm-ia-solto .pm-iabt, .pm-ia-solto .pm-iabt:hover { background: #1e1f22 !important; }
+.pm-ia-tit { font-size: 12px; font-weight: 700; color: #c4b5fd; margin-bottom: 5px; }
+.pm-ia-area { width: 100%; box-sizing: border-box; background: #1e1f22; color: #f2f3f5; border: 1px solid #a78bfa66; border-radius: 6px; padding: 6px 8px; font: inherit; font-size: 13.5px; resize: vertical; margin-bottom: 5px; }
+.pm-ia-todas { display: flex; align-items: center; gap: 4px; font-size: 12px; color: #b5bac1; margin-bottom: 5px; cursor: pointer; }
 .pm-ia-erro { color: #f0b232; font-size: 12px; margin-top: 3px; }
 .pm-ia { max-width: 520px; margin-top: 4px; padding: 8px 10px; border: 1px solid #a78bfa66; border-radius: 8px; white-space: pre-wrap; font-size: 14px; line-height: 1.4; }
 .pm-qrbt { color: #00a8fc; border-color: #00a8fc; }

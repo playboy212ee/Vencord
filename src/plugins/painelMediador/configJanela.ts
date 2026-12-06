@@ -241,6 +241,8 @@ export function abrirConfig(amb: AmbienteConfig) {
     desenhar();
     document.body.append(fundo);
     setTimeout(() => busca.focus(), 0);
+    // quem abriu pode pedir para redesenhar (ex: chegou uma lista do servidor)
+    return { redesenhar: () => { if (fundo.isConnected) desenhar(); } };
 }
 
 export const CONFIG_CSS = `
