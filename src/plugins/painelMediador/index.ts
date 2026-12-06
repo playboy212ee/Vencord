@@ -263,6 +263,21 @@ const settings = definePluginSettings({
         description: "Comando que o botão 'Setar vitória' responde",
         default: ".v"
     },
+    botoesAviso: {
+        type: OptionType.BOOLEAN,
+        description: "Botões de aviso na fila: 'Manda tua chave', 'Pix enviado', 'Entrando agora' e 'Resultado da análise'",
+        default: true
+    },
+    minutosWo: {
+        type: OptionType.NUMBER,
+        description: "Minutos do aviso de W.O. (botão direito na mensagem ou no jogador). Em cada org dá para mudar: botão direito no servidor",
+        default: 5
+    },
+    woPorOrg: {
+        type: OptionType.STRING,
+        description: "Minutos do aviso de W.O. diferentes por org (mais fácil: botão direito no servidor). Ex: 123456=3",
+        default: ""
+    },
     vitoriaPorOrg: {
         type: OptionType.STRING,
         description: "Comando de vitória diferente em algumas orgs (mais fácil: botão direito no servidor → Trocar comando de vitória). Ex: Quebrada=!v, Org Fish=.win",
@@ -1003,6 +1018,9 @@ const menuOrg: NavContextMenuPatchCallback = (children, { guild }: any) => {
         id: "pm-vitoria-org", label: `Trocar comando de vitória (${atual})`,
         action: () => configurarVitoria(guild.name, atual, padrao, cmd => salvarVitoriaDaOrg(guild.id, cmd))
     }));
+    const min = minutosWo(guild.id);
+    children.push(React.createElement(Menu.MenuItem, { id: "pm-wo-org", label: `Tempo do aviso de W.O. (${min} min)` },
+        ...[2, 3, 5, 10, 15].map(x => React.createElement(Menu.MenuItem, { id: `pm-wo-${x}`, key: x, label: `${x === min ? "✓ " : ""}${x} min`, action: () => salvarWoDaOrg(guild.id, x) }))));
 };
 
 function ehVitoria(m: any): boolean {
@@ -3246,28 +3264,101 @@ function textoAguarde(n: number, guildId?: string): string {
     return `${esp ? esp + " " : ""}**${titulo}**\n${frase}${fim ? " " + fim : ""}`;
 }
 
-function BotaoAguarde({ message }: { message: any; }) {
+/** responde a mensagem com o texto (montado na hora do clique) */
+async function responderCom(message: any, texto: string) {
+    const canal: any = ChannelStore.getChannel(message.channel_id);
+    await sendMessage(message.channel_id, { content: texto }, true, {
+        messageReference: { guild_id: canal?.guild_id, channel_id: message.channel_id, message_id: message.id }
+    } as any);
+}
+
+/** botão pequeno de aviso: manda uma vez e vira "✓" */
+function BotaoAviso({ message, rotulo, texto, cor }: { message: any; rotulo: string; texto: () => string; cor: string; }) {
     const [estado, setEstado] = React.useState<"" | "enviando" | "ok" | "erro">("");
-    const n = telasNaFrente(message.channel_id);
     const clicar = async () => {
         if (estado === "enviando" || estado === "ok") return;
         setEstado("enviando");
-        const canal: any = ChannelStore.getChannel(message.channel_id);
         try {
-            // conta de novo na hora de enviar: a fila pode ter andado
-            await sendMessage(message.channel_id, { content: textoAguarde(telasNaFrente(message.channel_id), canal?.guild_id) }, true, {
-                messageReference: { guild_id: canal?.guild_id, channel_id: message.channel_id, message_id: message.id }
-            } as any);
+            await responderCom(message, texto());
             setEstado("ok");
         } catch (e) {
             setEstado("erro");
-            log("erro ao avisar telas na frente", e);
+            log(`erro no aviso "${rotulo}"`, e);
         }
     };
-    const rotulo = estado === "ok" ? "✓ Avisado" : estado === "erro" ? "Erro (log)" : estado === "enviando" ? "Enviando…"
-        : n ? `⏳ Avisar: ${n} na frente` : "⏳ Avisar: é o próximo";
+    const txt = estado === "ok" ? "✓ Enviado" : estado === "erro" ? "Erro (log)" : estado === "enviando" ? "Enviando…" : rotulo;
     return React.createElement("div", { style: { display: "flex" } },
-        React.createElement("button", { className: "pm-vitoria pm-aguarde", onClick: clicar, disabled: estado === "enviando" || estado === "ok" }, rotulo));
+        React.createElement("button", { className: "pm-vitoria pm-aviso", style: { "--c": cor } as any, onClick: clicar, disabled: estado === "enviando" || estado === "ok" }, txt));
+}
+const aviso = (key: string, message: any, rotulo: string, cor: string, texto: () => string) =>
+    React.createElement(BotaoAviso, { key, message, rotulo, cor, texto });
+
+const sorteia = (xs: string[]) => xs[Math.floor(Math.random() * xs.length)];
+const guildDe = (m: any): string | undefined => (ChannelStore.getChannel(m.channel_id) as any)?.guild_id;
+/** frase + emoji do servidor no fim (se tiver) */
+const comEmoji = (frase: string, guildId?: string) => { const e = emojiDoServidor(guildId, EMOJI_FIM); return e ? `${frase} ${e}` : frase; };
+
+function textoChave(m: any) {
+    return comEmoji(`<@${m.author.id}> ${sorteia(["manda tua chave pix aí que já faço teu pagamento", "me passa tua chave pix pra eu te pagar", "cadê tua chave pix? manda aí que já pago"])}`, guildDe(m));
+}
+function textoPixEnviado(m: any, valor?: number) {
+    const v = valor ? `de R$ ${reais(valor)} ` : "";
+    return comEmoji(`<@${m.author.id}> ${sorteia([`pix ${v}enviado, confere aí`, `mandei teu pix ${v}agora, vê se caiu`, `já caiu o pix ${v}aí? acabei de mandar`])}`, guildDe(m));
+}
+function textoEntrando(m: any) {
+    return comEmoji(sorteia(["Entrando na call agora, já tô aí", "Tô entrando agora, só um segundo", "Já tô entrando na call"]), guildDe(m));
+}
+function textoResultado(st: Status, m: any) {
+    const abre = sorteia(["Terminei a análise aqui.", "Pronto, análise feita.", "Conferi tudo aqui."]);
+    const fim = st === "vencedor" ? sorteia(["Deu **vitória**, já vou setar.", "Resultado: **vitória**, vou setar aqui."])
+        : st === "wo" ? sorteia(["Deu **W.O.**", "Resultado: **W.O.**"])
+        : sorteia(["Deu **SS**.", "Resultado: **SS**."]);
+    return comEmoji(`${abre} ${fim}`, guildDe(m));
+}
+
+/* ---------- aviso de W.O. (minutos por org) ---------- */
+function minutosWo(guildId?: string): number {
+    const padrao = Number(settings.store.minutosWo) || 5;
+    if (!guildId) return padrao;
+    for (const par of String(settings.store.woPorOrg ?? "").split(/[,;\n]/)) {
+        const [quem, min] = par.split("=").map(x => x?.trim());
+        if (quem === guildId && Number(min) > 0) return Number(min);
+    }
+    return padrao;
+}
+function salvarWoDaOrg(guildId: string, min: number) {
+    const outros = String(settings.store.woPorOrg ?? "").split(/[,;\n]/).map(x => x.trim()).filter(p => p && p.split("=")[0].trim() !== guildId);
+    if (min !== (Number(settings.store.minutosWo) || 5)) outros.push(`${guildId}=${min}`);
+    settings.store.woPorOrg = outros.join(", ");
+    showToast({ text: `${GuildStore.getGuild(guildId)?.name ?? "Org"}: aviso de W.O. com ${min} min`, variant: "success" });
+}
+function textoWo(userId: string, guildId?: string) {
+    const min = minutosWo(guildId);
+    return comEmoji(`<@${userId}> ${sorteia([`se não entrar em ${min} min vou ter que dar W.O., beleza?`, `tô te esperando, se não aparecer em ${min} min é W.O.`, `entra aí, se em ${min} min não tiver aqui vou dar W.O.`])}`, guildId);
+}
+async function avisarWo(channelId: string, userId: string, messageId?: string) {
+    const canal: any = ChannelStore.getChannel(channelId);
+    try {
+        await sendMessage(channelId, { content: textoWo(userId, canal?.guild_id) }, true,
+            messageId ? { messageReference: { guild_id: canal?.guild_id, channel_id: channelId, message_id: messageId } } as any : undefined);
+        showToast({ text: `Aviso de W.O. enviado (${minutosWo(canal?.guild_id)} min)`, variant: "success" });
+    } catch (e) {
+        log("erro no aviso de W.O.", e);
+        showToast({ text: "Não deu para mandar o aviso de W.O.", variant: "critical" });
+    }
+}
+const itemWo = (channelId: string, userId: string, messageId?: string) => {
+    const canal: any = ChannelStore.getChannel(channelId);
+    return React.createElement(Menu.MenuItem, { id: "pm-wo", key: "wo", label: `⏱ Aviso de W.O. (${minutosWo(canal?.guild_id)} min)`, action: () => avisarWo(channelId, userId, messageId) });
+};
+
+function BotaoAguarde({ message }: { message: any; }) {
+    const n = telasNaFrente(message.channel_id);
+    // conta de novo na hora de enviar: a fila pode ter andado
+    return React.createElement(BotaoAviso, {
+        message, cor: "#a78bfa", rotulo: n ? `⏳ Avisar: ${n} na frente` : "⏳ Avisar: é o próximo",
+        texto: () => textoAguarde(telasNaFrente(message.channel_id), guildDe(message))
+    });
 }
 
 /* ================= cobrar nova sala ================= */
@@ -3520,6 +3611,7 @@ const menuMensagem: NavContextMenuPatchCallback = (children, { message }: any) =
     if (doApp(message) && temCaixa(message)) children.push(vigias.some(v => v.messageId === message.id)
         ? React.createElement(Menu.MenuItem, { id: "pm-vigia-fila", label: "Parar de vigiar esta fila", action: () => pararVigia(v => v.messageId === message.id) })
         : React.createElement(Menu.MenuItem, { id: "pm-vigia-fila", label: "Vigiar fila (sirene se me tirarem)", action: () => vigiarFila(message) }));
+    if (canal && ehFila(canal) && !message.author?.bot && message.author?.id !== minhaConta()) children.push(itemWo(canal.id, message.author.id, message.id));
     if (canal && ehFila(canal)) children.push(
         React.createElement(Menu.MenuItem, { id: "pm-sala", key: "s", label: "Cobrar nova sala", action: () => clicarSala(canal) }),
         novaSala[canal.guild_id] && React.createElement(Menu.MenuItem, { id: "pm-sala-mudar", key: "m", label: "Mudar valor e chave da sala", action: () => clicarSala(canal, true) }));
@@ -3644,8 +3736,8 @@ const CSS = `
   padding: 0 7px; font-size: 10px; line-height: 16px; font-weight: 700; cursor: pointer; }
 .pm-vitoria:hover:not(:disabled) { background: #3ba55c22; }
 .pm-vitoria:disabled { opacity: .6; cursor: default; }
-.pm-aguarde { border-color: #a78bfa !important; color: #c4b5fd !important; }
-.pm-aguarde:hover:not(:disabled) { background: #a78bfa22 !important; }
+.pm-aviso { border-color: var(--c) !important; color: var(--c) !important; }
+.pm-aviso:hover:not(:disabled) { background: color-mix(in srgb, var(--c) 14%, transparent) !important; }
 .pm-print { align-self: center; margin-top: 3px; border: 1px solid; border-radius: 99px; padding: 0 8px; font-size: 11px; line-height: 17px; font-weight: 700; cursor: default; }
 .pm-print-vitoria { color: #3ddc84; } .pm-print-derrota { color: #ff6b6b; } .pm-print-antigo, .pm-print-conferir { color: #ffd23f; }
 .pm-iabt { color: #a78bfa; border-color: #a78bfa; }
@@ -3834,7 +3926,12 @@ export default definePlugin({
 
     // botão direito no jogador (nome, avatar ou perfil) -> Marcar como golpe
     contextMenus: {
-        "user-context": menuGolpe,
+        "user-context": (children: any[], props: any) => {
+            menuGolpe(children, props);
+            // botão direito no jogador dentro de uma fila: aviso de W.O.
+            const cid = props?.channel?.id ?? SelectedChannelStore.getChannelId(), u = props?.user;
+            if (cid && u && !u.bot && u.id !== minhaConta() && ehFila(ChannelStore.getChannel(cid))) children.push(itemWo(cid, u.id));
+        },
         "user-profile-actions": menuGolpe,
         // botão direito no canal -> Regras da IA; na mensagem -> Responder com IA
         "channel-context": (children: any[], props: any) => { menuRegras(children, props); menuCanalVigia(children, props); },
@@ -3856,12 +3953,32 @@ export default definePlugin({
             const fila = ehFila(ChannelStore.getChannel(m.channel_id)), botoes: any[] = [];
             const ia = podeIA(m) && React.createElement(BotaoIA, { key: "ia", message: m, solto: !(fila && ehPergunta(textoComEncaminhadas(m))) });
             // mensagem que pediu a tela/análise (ou o jogador pedindo de novo): avisa quantas tem na frente
-            const an = settings.store.botaoAguarde && analises.find(a => a.channelId === m.channel_id && (a.status ?? "pendente") === "pendente");
-            const aguarde = an && m.author?.id !== minhaConta() && (m.id === an.messageId
-                || !m.author?.bot && temPalavra(textoComEncaminhadas(m), settings.store.palavrasAnalise))
-                && React.createElement(BotaoAguarde, { key: "ag", message: m });
-            if (!fila) return aguarde || ia ? React.createElement("div", { style: { display: "flex", flexWrap: "wrap", gap: "6px" } }, aguarde || null, ia || null) : null;
-            if (aguarde) botoes.push(aguarde);
+            const anA = analises.find(a => a.channelId === m.channel_id);
+            const naTela = !!anA && m.author?.id !== minhaConta() && (m.id === anA.messageId
+                || !m.author?.bot && temPalavra(textoComEncaminhadas(m), settings.store.palavrasAnalise));
+            const telaBts: any[] = [];
+            if (naTela && anA) {
+                const st = anA.status ?? "pendente";
+                if (st === "pendente") {
+                    if (settings.store.botaoAguarde && !anA.entrouEm) telaBts.push(React.createElement(BotaoAguarde, { key: "ag", message: m }));
+                    // clicou em Entrar no painel, ou não tem ninguém na frente
+                    if (settings.store.botoesAviso && (anA.entrouEm || telasNaFrente(m.channel_id) === 0))
+                        telaBts.push(aviso("en", m, "📞 Entrando agora", "#4b93d1", () => textoEntrando(m)));
+                } else if (settings.store.botoesAviso)
+                    telaBts.push(aviso("res", m, `📋 Mandar resultado (${STATUS_TEXTO[st]})`, "#23a55a", () => textoResultado(st, m)));
+            }
+            if (!fila) return telaBts.length || ia ? React.createElement("div", { style: { display: "flex", flexWrap: "wrap", gap: "6px" } }, ...telaBts, ia || null) : null;
+            botoes.push(...telaBts);
+            const jogador = !m.author?.bot && m.author?.id !== minhaConta();
+            const f = filas[m.channel_id];
+            if (settings.store.botoesAviso && jogador) {
+                // print do histórico de quem ainda não mandou chave
+                if (temImagem(m) && !f?.pago && !f?.hist?.[m.author.id]?.chave)
+                    botoes.push(aviso("ch", m, "🔑 Manda tua chave", "#f6c453", () => textoChave(m)));
+                // fila paga: avisa na mensagem da chave
+                if (f?.pago && !f.pago.saindo && extrairChave(textoComEncaminhadas(m))?.valor)
+                    botoes.push(aviso("pe", m, "💸 Pix enviado", "#46d98b", () => textoPixEnviado(m, filas[m.channel_id]?.pago?.valor)));
+            }
             if (settings.store.botaoVitoria && !m.author?.bot && temImagem(m))
                 botoes.push(React.createElement(BotaoVitoria, { key: "v", message: m }));
             if (settings.store.conferirPrints && !m.author?.bot && m.author?.id !== minhaConta() && imagemDoPrint(m))
