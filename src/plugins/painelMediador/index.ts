@@ -3241,7 +3241,8 @@ function textoAguarde(n: number, guildId?: string): string {
         um(["Tá corrido agora, mas a sua tá guardada aqui. Assim que liberar eu entro, beleza?", "Tô com bastante análise no momento, mas não esqueci de você. Assim que der eu chego",
             "Agora tá puxado, mas pode ficar tranquilo que a sua tá na fila e eu entro assim que liberar"])
     ];
-    return `${esp ? esp + " " : ""}**${titulo}**\n${frase}${fim ? " " + fim : ""}\n-# Sua posição na fila de análises: ${n + 1}º`;
+    // sem barra de citação nem letra miúda: só texto, como se fosse digitado
+    return `${esp ? esp + " " : ""}**${titulo}**\n${frase}${fim ? " " + fim : ""}`;
 }
 
 function BotaoAguarde({ message }: { message: any; }) {
