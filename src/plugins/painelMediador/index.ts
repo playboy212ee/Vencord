@@ -3210,11 +3210,26 @@ function telasNaFrente(channelId: string): number {
     const i = pend.findIndex(x => x.channelId === channelId);
     return i >= 0 ? i : pend.length;
 }
-function textoAguarde(n: number): string {
-    if (n <= 0) return "⏳ **Aguarde, jogador!**\n> Você é o **próximo** da fila de análises. Já já eu entro na sua! 🙏";
-    if (n === 1) return "⏳ **Aguarde, jogador!**\n> Tem **1 análise** na sua frente. Assim que eu terminar ela, entro na sua! 🙏";
-    if (n <= 3) return `⏳ **Aguarde, jogador!**\n> Estou com algumas análises agora e tem **${n} na sua frente**. Logo chego na sua! 🙏`;
-    return `⏳ **Aguarde, jogador!**\n> Neste momento estou **sobrecarregado de análises** e tem **${n} na sua frente**.\n> Fica tranquilo que a sua está na fila, assim que liberar eu entro! 🙏`;
+/** emoji do próprio servidor pelo nome (o primeiro grupo de palavras que achar ganha); sem nenhum parecido, fica sem */
+const EMOJI_ESPERA = ["relogio", "relógio", "clock", "ampulheta", "hourglass", "loading", "carregando", "load", "aguard", "espera", "wait", "timer", "tempo", "time"];
+const EMOJI_FIM = ["obrigad", "thanks", "thx", "coracao", "coração", "heart", "love", "amor", "verificado", "verified", "check", "certo", "joia"];
+function emojiDoServidor(guildId: string | undefined, palavras: string[]): string {
+    if (!guildId) return "";
+    const nitro = !!(UserStore.getCurrentUser() as any)?.premiumType;
+    const emojis: any[] = (EmojiStore.getGuildEmoji(guildId) ?? []).filter((e: any) => e.available !== false && (nitro || !e.animated));
+    for (const p of palavras) {
+        const e = emojis.find(x => String(x.name ?? "").toLowerCase().includes(p));
+        if (e) return `<${e.animated ? "a" : ""}:${e.name}:${e.id}>`;
+    }
+    return "";
+}
+function textoAguarde(n: number, guildId?: string): string {
+    const esp = emojiDoServidor(guildId, EMOJI_ESPERA), fim = emojiDoServidor(guildId, EMOJI_FIM);
+    const topo = `${esp ? esp + " " : ""}**Aguarde, jogador!**\n> `, fecho = fim ? " " + fim : "";
+    if (n <= 0) return `${topo}Você é o **próximo** da fila de análises. Já já eu entro na sua!${fecho}`;
+    if (n === 1) return `${topo}Tem **1 análise** na sua frente. Assim que eu terminar ela, entro na sua!${fecho}`;
+    if (n <= 3) return `${topo}Estou com algumas análises agora e tem **${n} na sua frente**. Logo chego na sua!${fecho}`;
+    return `${topo}Neste momento estou **sobrecarregado de análises** e tem **${n} na sua frente**.\n> Fica tranquilo que a sua está na fila, assim que liberar eu entro!${fecho}`;
 }
 
 function BotaoAguarde({ message }: { message: any; }) {
@@ -3226,7 +3241,7 @@ function BotaoAguarde({ message }: { message: any; }) {
         const canal: any = ChannelStore.getChannel(message.channel_id);
         try {
             // conta de novo na hora de enviar: a fila pode ter andado
-            await sendMessage(message.channel_id, { content: textoAguarde(telasNaFrente(message.channel_id)) }, true, {
+            await sendMessage(message.channel_id, { content: textoAguarde(telasNaFrente(message.channel_id), canal?.guild_id) }, true, {
                 messageReference: { guild_id: canal?.guild_id, channel_id: message.channel_id, message_id: message.id }
             } as any);
             setEstado("ok");
