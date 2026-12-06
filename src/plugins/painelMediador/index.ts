@@ -4108,7 +4108,8 @@ export default definePlugin({
         "channel-context": (children: any[], props: any) => { menuRegras(children, props); menuCanalVigia(children, props); menuEtiquetas(children, props); },
         // botão direito no servidor -> Trocar comando de vitória
         "guild-context": menuOrg,
-        "thread-context": menuRegras,
+        // filas em tópico (thread) usam outro menu
+        "thread-context": (children: any[], props: any) => { menuRegras(children, props); menuCanalVigia(children, props); menuEtiquetas(children, props); },
         "message": menuMensagem
     },
 
