@@ -31,7 +31,7 @@ import { lerModo, type Modo, porEmojis, regraVale, semDados, semMencoes, TIPOS_R
 import { diferencas, lerCobranca, lerRecebido, type Recebido, referencia } from "./recebidos";
 import { type Pedacos, Sincronia } from "./sincronia";
 import { abrirJanelaQr, type Chave, fecharQr, imagemDoQr, lerValor, QR_CSS, reais } from "./qrJanela";
-import { ChannelStore, DraftType, EmojiStore, GuildChannelStore, GuildMemberStore, GuildStore, Menu, MessageActions, MessageStore, NavigationRouter, Parser, React, ReadStateStore, RestAPI, SelectedChannelStore, SelectedGuildStore, showToast, UploadHandler, UserStore } from "@webpack/common";
+import { ChannelStore, DraftType, EmojiStore, GuildChannelStore, GuildMemberStore, GuildStore, Menu, MessageActions, MessageStore, NavigationRouter, Parser, PermissionsBits, PermissionStore, React, ReadStateStore, RestAPI, SelectedChannelStore, SelectedGuildStore, showToast, UploadHandler, UserStore } from "@webpack/common";
 
 const TAG = "[PainelMediador]";
 const STORE_KEY = "PainelMediador_analises";
@@ -333,7 +333,7 @@ const settings = definePluginSettings({
     avisoGolpe: { type: OptionType.BOOLEAN, description: "Aviso: pessoa marcada como hack ou golpista na fila", default: true },
     alertaPagueAqui: {
         type: OptionType.BOOLEAN,
-        description: "Alerta no meio da tela (com sirene) quando abrir canal de Pague aqui / renovação",
+        description: "Alerta no meio da tela (com sirene) quando um canal de Pague aqui / renovação for criado ou abrir para você",
         default: true
     },
     palavrasPagueAqui: {
@@ -501,6 +501,7 @@ let raiz: HTMLDivElement | null = null;
 let estilo: HTMLStyleElement | null = null;
 let observer: MutationObserver | null = null;
 let verificador: ReturnType<typeof setInterval> | null = null;
+let pagueAqui: ReturnType<typeof setInterval> | null = null;
 let relogio: ReturnType<typeof setInterval> | null = null;
 let agendado = false;
 const logs: string[] = [];
@@ -2268,6 +2269,24 @@ function alertaPagueAqui(canal: any) {
     log(`alerta de pague aqui: #${canal.name}`);
 }
 
+/** canal de renovação que já existia fechado e abriu para você (pelo canal ou por cargo) */
+const vePagueAqui: Record<string, boolean> = {};
+let pagueConferido = false;
+function conferirPagueAqui() {
+    if (!settings.store.alertaPagueAqui) return;
+    for (const gid of Object.keys(GuildStore.getGuilds())) {
+        if (ignorado(gid)) continue;
+        for (const c of Object.values(ChannelStore.getMutableGuildChannelsForGuild(gid) ?? {}) as any[]) {
+            if (c?.type === 4 || !ehPagueAqui(c)) continue; // categoria não conta
+            const ve = PermissionStore.can(PermissionsBits.VIEW_CHANNEL, c);
+            // só avisa quando ERA fechado e abriu (na primeira passada só anota)
+            if (pagueConferido && ve && vePagueAqui[c.id] === false) alertaPagueAqui(c);
+            vePagueAqui[c.id] = ve;
+        }
+    }
+    pagueConferido = true;
+}
+
 /* ================= resumo do dia (Ctrl+Alt+R) ================= */
 let popupResumo: HTMLDivElement | null = null;
 
@@ -3828,6 +3847,8 @@ export default definePlugin({
         observer.observe(document.body, { childList: true, subtree: true });
 
         verificador = setInterval(verificarCanais, 60_000);
+        pagueAqui = setInterval(seguro("pague aqui aberto", conferirPagueAqui), 15_000);
+        setTimeout(seguro("pague aqui aberto", conferirPagueAqui), 4000);
         setTimeout(verificarCanais, 5000);
         conferidorPix = setInterval(() => {
             if (Object.keys(pixCarteira).length) conferirPix().catch(e => log("erro ao conferir Pix", e));
@@ -3848,6 +3869,8 @@ export default definePlugin({
     },
 
     stop() {
+        if (pagueAqui) clearInterval(pagueAqui);
+        pagueAqui = null;
         fecharRapidas();
         popupAlerta?.remove();
         popupAlerta = null;
@@ -3906,6 +3929,8 @@ export default definePlugin({
             if (carregado && channel?.id) abriuFila(ChannelStore.getChannel(channel.id) ?? channel);
             if (channel?.guild_id && ehPagueAqui(channel)) setTimeout(() => alertaPagueAqui(ChannelStore.getChannel(channel.id) ?? channel), 500);
         }),
+        // permissão do canal mudou ou ganhou cargo: confere logo se um canal de renovação abriu
+        GUILD_MEMBER_UPDATE: seguro("GUILD_MEMBER_UPDATE", ({ user }: any) => { if (pagueConferido && user?.id === minhaConta()) setTimeout(seguro("pague aqui aberto", conferirPagueAqui), 800); }),
         MESSAGE_UPDATE: seguro("MESSAGE_UPDATE", ({ message }: any) => {
             if (vigiaFila && message?.channel_id === vigiaFila.channelId) seguro("vigia da fila", conferirVigia)(temCaixa(message) ? message : MessageStore.getMessage(message.channel_id, message.id));
             if (!message?.channel_id || (!message.embeds?.length && !message.components?.length) || ignorado((ChannelStore.getChannel(message.channel_id) as any)?.guild_id)) return;
@@ -3939,9 +3964,11 @@ export default definePlugin({
         // bot renomeou o canal (partida nova no mesmo canal)
         CHANNEL_UPDATES: seguro("CHANNEL_UPDATES", ({ channels }: any) => {
             for (const c of channels ?? []) if (c?.id && c.name) canalRenomeado(c.id, c.name);
+            if (pagueConferido) setTimeout(seguro("pague aqui aberto", conferirPagueAqui), 800);
         }),
         CHANNEL_UPDATE: seguro("CHANNEL_UPDATE", ({ channel }: any) => {
             if (channel?.id && channel.name) canalRenomeado(channel.id, channel.name);
+            if (pagueConferido) setTimeout(seguro("pague aqui aberto", conferirPagueAqui), 800);
         }),
         THREAD_DELETE: seguro("THREAD_DELETE", ({ channel }: any) => fecharCanal(channel?.id, "tópico apagado")),
         THREAD_UPDATE: seguro("THREAD_UPDATE", ({ channel }: any) => {
