@@ -3314,6 +3314,10 @@ function textoReembolso(m: any) {
             : sorteia(["beleza, manda tua chave pix que já faço teu reembolso", "tranquilo, me passa tua chave pix pro reembolso", "certo, manda a chave pix que eu devolvo"]);
     return comEmoji(quem + frase, guildDe(m));
 }
+function textoHistorico(m: any) {
+    const pede = sorteia(["recebi tua chave, agora manda o print do teu histórico", "falta só o print do histórico pra eu te pagar", "chave ok, me manda o print do histórico da partida"]);
+    return comEmoji(`<@${m.author.id}> ${pede}\nNo Free Fire: **Perfil** → clica na **setinha** → **Histórico**, tira print e manda aqui`, guildDe(m));
+}
 function textoEntrando(m: any) {
     return comEmoji(sorteia(["Entrando na call agora, já tô aí", "Tô entrando agora, só um segundo", "Já tô entrando na call"]), guildDe(m));
 }
@@ -3997,6 +4001,9 @@ export default definePlugin({
                 // fila paga ou PAGANDO (Pix já confirmado na carteira): avisa na mensagem da chave
                 if (f?.pago && extrairChave(textoComEncaminhadas(m))?.valor)
                     botoes.push(aviso("pe", m, "💸 Pix enviado", "#46d98b", () => textoPixEnviado(m, filas[m.channel_id]?.pago?.valor)));
+                // mandou chave mas não mandou o print do histórico (e não é a própria mensagem com print)
+                else if (!f?.pago && !temImagem(m) && !f?.hist?.[m.author.id]?.img && extrairChave(textoComEncaminhadas(m))?.valor)
+                    botoes.push(aviso("hi", m, "📸 Pedir histórico", "#e879f9", () => textoHistorico(m)));
             }
             if (settings.store.botaoVitoria && !m.author?.bot && temImagem(m))
                 botoes.push(React.createElement(BotaoVitoria, { key: "v", message: m }));
