@@ -3377,26 +3377,38 @@ function podeIA(m: any): boolean {
 // botão direito na mensagem da fila (ex: "Fila Mediadores") -> Vigiar. Quando a mensagem muda e você some da lista, toca a sirene.
 const VIGIA_KEY = "PainelMediador_vigiaFila";
 interface VigiaFila { channelId: string; messageId: string; botId?: string; titulo?: string; estava: boolean; }
-let vigiaFila: VigiaFila | null = null;
+// várias filas ao mesmo tempo (cada uma é uma mensagem de fila de um bot)
+let vigias: VigiaFila[] = [];
 // a fila pode vir em embed ou nos componentes novos do Discord (caixa com texto, sem embed)
 const temCaixa = (m: any) => !!(m?.embeds?.length || m?.components?.length);
 const doApp = (m: any) => !!(m?.author?.bot || m?.application_id || m?.webhook_id);
 const tituloDa = (m: any) => String(m?.embeds?.[0]?.rawTitle ?? m?.embeds?.[0]?.title ?? "").trim()
     || (textoDosComponentes(m?.components).join("\n").split("\n").map(l => l.replace(/^#+\s*/, "").replace(/[*_~`]/g, "").trim()).find(Boolean) ?? "").slice(0, 80);
 const estouNaLista = (m: any) => new RegExp(`<@!?${minhaConta()}>`).test(textoDoBot(m));
-const salvarVigia = () => DataStore.set(VIGIA_KEY, vigiaFila).catch(e => log("erro ao salvar vigia da fila", e));
+const salvarVigia = () => DataStore.set(VIGIA_KEY, vigias).catch(e => log("erro ao salvar vigia da fila", e));
+const vigiando = (channelId?: string) => !!channelId && vigias.some(v => v.channelId === channelId);
+function pararVigia(fora: (v: VigiaFila) => boolean) {
+    vigias = vigias.filter(v => !fora(v));
+    salvarVigia();
+    showToast({ text: vigias.length ? `Parou. Ainda vigiando ${vigias.length} fila(s)` : "Parou de vigiar a fila", variant: "success" });
+}
 
 function vigiarFila(m: any) {
-    vigiaFila = { channelId: m.channel_id, messageId: m.id, botId: m.author?.id, titulo: tituloDa(m) || undefined, estava: estouNaLista(m) };
+    const v: VigiaFila = { channelId: m.channel_id, messageId: m.id, botId: m.author?.id, titulo: tituloDa(m) || undefined, estava: estouNaLista(m) };
+    // a mesma fila (mesma mensagem, ou mesmo bot + título no mesmo canal) não entra duas vezes
+    vigias = vigias.filter(x => !(x.messageId === v.messageId || x.channelId === v.channelId && x.botId === v.botId && x.titulo === v.titulo));
+    vigias.push(v);
     salvarVigia();
-    showToast({ text: vigiaFila.estava ? "Vigiando a fila: se te tirarem, toca a sirene" : "Vigiando a fila. Você ainda não está nela: avisa quando entrar e sair", variant: "success" });
+    const n = vigias.length > 1 ? ` (${vigias.length} filas)` : "";
+    showToast({ text: v.estava ? `Vigiando a fila${n}: se te tirarem, toca a sirene` : `Vigiando a fila${n}. Você ainda não está nela: avisa quando entrar e sair`, variant: "success" });
     log(`vigiando a fila de mediadores em #${(ChannelStore.getChannel(m.channel_id) as any)?.name ?? m.channel_id}`);
 }
 
 /** a mensagem da fila mudou (ou o bot mandou outra igual no mesmo canal) */
 function conferirVigia(m: any) {
-    const v = vigiaFila;
-    if (!v || m?.channel_id !== v.channelId) return;
+    for (const v of vigias) if (m?.channel_id === v.channelId) conferirUma(v, m);
+}
+function conferirUma(v: VigiaFila, m: any) {
     const mesma = m.id === v.messageId || doApp(m) && m.author?.id === v.botId && !!v.titulo && tituloDa(m) === v.titulo;
     if (!mesma || !temCaixa(m)) return;
     const agora = estouNaLista(m);
@@ -3415,8 +3427,8 @@ function conferirVigia(m: any) {
 /** botão direito no canal: vigia a última mensagem de fila do bot que já está carregada */
 const menuCanalVigia: NavContextMenuPatchCallback = (children, { channel }: any) => {
     if (!channel?.guild_id) return;
-    if (vigiaFila?.channelId === channel.id) {
-        children.push(React.createElement(Menu.MenuItem, { id: "pm-vigia-canal", label: "Parar de vigiar a fila deste canal", action: () => { vigiaFila = null; salvarVigia(); showToast({ text: "Parou de vigiar a fila", variant: "success" }); } }));
+    if (vigiando(channel.id)) {
+        children.push(React.createElement(Menu.MenuItem, { id: "pm-vigia-canal", label: "Parar de vigiar a fila deste canal", action: () => pararVigia(v => v.channelId === channel.id) }));
         return;
     }
     children.push(React.createElement(Menu.MenuItem, {
@@ -3433,8 +3445,8 @@ const menuCanalVigia: NavContextMenuPatchCallback = (children, { channel }: any)
 
 const menuMensagem: NavContextMenuPatchCallback = (children, { message }: any) => {
     const canal: any = message && ChannelStore.getChannel(message.channel_id);
-    if (doApp(message) && temCaixa(message)) children.push(vigiaFila?.messageId === message.id
-        ? React.createElement(Menu.MenuItem, { id: "pm-vigia-fila", label: "Parar de vigiar esta fila", action: () => { vigiaFila = null; salvarVigia(); showToast({ text: "Parou de vigiar a fila", variant: "success" }); } })
+    if (doApp(message) && temCaixa(message)) children.push(vigias.some(v => v.messageId === message.id)
+        ? React.createElement(Menu.MenuItem, { id: "pm-vigia-fila", label: "Parar de vigiar esta fila", action: () => pararVigia(v => v.messageId === message.id) })
         : React.createElement(Menu.MenuItem, { id: "pm-vigia-fila", label: "Vigiar fila (sirene se me tirarem)", action: () => vigiarFila(message) }));
     if (canal && ehFila(canal)) children.push(
         React.createElement(Menu.MenuItem, { id: "pm-sala", key: "s", label: "Cobrar nova sala", action: () => clicarSala(canal) }),
@@ -3813,7 +3825,9 @@ export default definePlugin({
             servs = (await DataStore.get<typeof servs>(SERVS_KEY)) ?? {};
             novaSala = (await DataStore.get<typeof novaSala>(SALA_KEY)) ?? {};
             regrasIA = (await DataStore.get<typeof regrasIA>(REGRAS_KEY)) ?? {};
-            vigiaFila = (await DataStore.get<VigiaFila | null>(VIGIA_KEY)) ?? null;
+            // antes era uma fila só (objeto); agora é uma lista
+            const vg = await DataStore.get<VigiaFila[] | VigiaFila | null>(VIGIA_KEY);
+            vigias = Array.isArray(vg) ? vg : vg ? [vg] : [];
             lidos = (await DataStore.get<Record<string, number>>(LIDOS_KEY)) ?? {};
             // versões antigas guardavam só o texto (string)
             const salvas = ((await DataStore.get<any[]>(RAPIDAS_KEY)) ?? [])
@@ -3913,7 +3927,7 @@ export default definePlugin({
     flux: {
         MESSAGE_CREATE: seguro("MESSAGE_CREATE", ({ message, optimistic }: any) => {
             if (!optimistic && message) seguro("chave da sala", mandarChaveDaSala)(message);
-            if (!optimistic && vigiaFila && message?.channel_id === vigiaFila.channelId) seguro("vigia da fila", conferirVigia)(message);
+            if (!optimistic && vigiando(message?.channel_id)) seguro("vigia da fila", conferirVigia)(message);
             if (optimistic || !message?.channel_id || ignorado((ChannelStore.getChannel(message.channel_id) as any)?.guild_id)) return;
             seguro("análise", processarAnalise)(message);
             seguro("fila", processarFila)(message);
@@ -3932,7 +3946,7 @@ export default definePlugin({
         // permissão do canal mudou ou ganhou cargo: confere logo se um canal de renovação abriu
         GUILD_MEMBER_UPDATE: seguro("GUILD_MEMBER_UPDATE", ({ user }: any) => { if (pagueConferido && user?.id === minhaConta()) setTimeout(seguro("pague aqui aberto", conferirPagueAqui), 800); }),
         MESSAGE_UPDATE: seguro("MESSAGE_UPDATE", ({ message }: any) => {
-            if (vigiaFila && message?.channel_id === vigiaFila.channelId) seguro("vigia da fila", conferirVigia)(temCaixa(message) ? message : MessageStore.getMessage(message.channel_id, message.id));
+            if (vigiando(message?.channel_id)) seguro("vigia da fila", conferirVigia)(temCaixa(message) ? message : MessageStore.getMessage(message.channel_id, message.id));
             if (!message?.channel_id || (!message.embeds?.length && !message.components?.length) || ignorado((ChannelStore.getChannel(message.channel_id) as any)?.guild_id)) return;
             seguro("análise", processarAnalise)(message);
             // bot que edita a embed de pagamento (1/2 -> 2/2)
