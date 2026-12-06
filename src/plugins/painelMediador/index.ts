@@ -30,6 +30,7 @@ import { conferirPrint, type Laudo } from "./prints";
 import { lerModo, type Modo, porEmojis, regraVale, semDados, semMencoes, TIPOS_REGRA, type TipoRegra } from "./regrasIA";
 import { diferencas, lerCobranca, lerRecebido, type Recebido, referencia } from "./recebidos";
 import { type Pedacos, Sincronia } from "./sincronia";
+import { abrirConfig, CONFIG_CSS } from "./configJanela";
 import { abrirJanelaQr, type Chave, fecharQr, imagemDoQr, lerValor, QR_CSS, reais } from "./qrJanela";
 import { ChannelStore, DraftType, EmojiStore, GuildChannelStore, GuildMemberStore, GuildStore, Menu, MessageActions, MessageStore, NavigationRouter, Parser, PermissionsBits, PermissionStore, React, ReadStateStore, RestAPI, SelectedChannelStore, SelectedGuildStore, showToast, UploadHandler, UserStore } from "@webpack/common";
 
@@ -375,6 +376,7 @@ const settings = definePluginSettings({
     },
 
     /* ---- personalizar ---- */
+    temaCor: { type: OptionType.STRING, description: "Cor de destaque do painel (vazio = cores originais). Mais fácil: digite .config no chat", default: "", onChange: () => aplicarCores() },
     tamanhoQr: { type: OptionType.NUMBER, description: "Tamanho do QR Code Pix (pixels)", default: 236 },
     tagPagar: { type: OptionType.BOOLEAN, description: "Etiqueta PAGAR EM / PAGAR", default: true },
     tagPago: { type: OptionType.BOOLEAN, description: "Etiqueta PAGO ✓ depois de marcar como pago", default: true },
@@ -2475,8 +2477,53 @@ function aplicarCores() {
         fundo("pm-tag-round", s.corRound, "#9b59b6"),
         fundo("pm-tag-alerta", s.corAlerta, "#f23f43"),
         `.pm-tag.pm-tag-timer { --e: ${timer}; }`,
-        `.pm-tag.pm-tag-golpe { --e: ${alerta}; --t: ${textoPara(alerta)}; }`
+        `.pm-tag.pm-tag-golpe { --e: ${alerta}; --t: ${textoPara(alerta)}; }`,
+        cssDoTema(s.temaCor)
     ].join("\n");
+}
+
+/** tema: troca a cor de destaque do painel, das respostas rápidas e da carteira ("" = cores originais) */
+function cssDoTema(cor?: string): string {
+    const a = (cor ?? "").trim();
+    if (!/^#[0-9a-f]{6}$/i.test(a)) return "";
+    const t = textoPara(a), mix = (p: number, b: string) => `color-mix(in srgb, ${a} ${p}%, ${b})`;
+    return `
+.pm-novo, .pm-caixa { background: ${mix(9, "#15131b")} !important; }
+.pm-novo .pm-aba { color: ${mix(40, "#a49eb5")} !important; }
+.pm-novo .pm-aba[aria-selected=true], .pm-mais { background: ${mix(20, "#1a1722")} !important; }
+.pm-novo .pm-aba[aria-selected=true] { color: #fff !important; }
+.pm-mais { color: ${mix(60, "#fff")} !important; }
+.pm-novo .pm-acoes button { background: ${mix(28, "#2a2633")} !important; }
+.pm-novo .pm-acoes button:hover { background: ${mix(40, "#2a2633")} !important; }
+.pm-novo .pm-acoes .pm-pri { background: ${a} !important; color: ${t} !important; }
+.pm-novo .pm-acoes .pm-pri:hover { background: ${mix(80, "#fff")} !important; }
+.pm-topo > span:first-child, .pm-res-tit { color: ${mix(55, "#fff")} !important; }
+.pm-cont { background: ${a} !important; color: ${t} !important; }
+.pm-ativas, .pm-caixa-rap, .pm-res { border-color: ${mix(55, "transparent")} !important; }
+.pm-rap-add-largo, .pm-rap-salvar { background: ${a} !important; color: ${t} !important; }
+.pm-rap-form, .pm-rap-input:focus, .pm-rap-frase:hover, .pm-rap-chip:hover, .pm-rap-fixar:hover { border-color: ${a} !important; }
+.pm-rap-fixar.pm-ativo { background: ${mix(22, "transparent")} !important; border-color: ${a} !important; }
+.pmc-pri { background: ${a} !important; color: ${t} !important; }
+.pmc-pri:hover:not(:disabled) { background: ${mix(80, "#fff")} !important; }
+.pmc-aba.pmc-ativa { color: #fff !important; border-color: ${a} !important; }
+`;
+}
+
+/* ================= .config: todas as opções numa janela ================= */
+function abrirConfigPainel() {
+    const def = settings.def as Record<string, any>, store = settings.store as Record<string, any>;
+    const tipos: Record<number, "bool" | "texto" | "numero"> = { [OptionType.BOOLEAN]: "bool", [OptionType.STRING]: "texto", [OptionType.NUMBER]: "numero" };
+    abrirConfig({
+        opcoes: () => Object.entries(def).filter(([k, d]) => tipos[d.type] && k !== "temaCor" && !d.hidden)
+            .map(([k, d]) => ({ chave: k, tipo: tipos[d.type], descricao: d.description ?? "", valor: store[k], padrao: d.default })),
+        mudar: (k, v) => {
+            store[k] = v;
+            try { def[k]?.onChange?.(v); } catch (e) { log(`erro ao mudar ${k}`, e); }
+            aplicarCores(); atualizar();
+        },
+        tema: () => store.temaCor ?? "",
+        mudarTema: c => { store.temaCor = c; aplicarCores(); atualizar(); }
+    });
 }
 
 /* ================= arrastar o painel pelo título ================= */
@@ -4024,6 +4071,13 @@ export default definePlugin({
         }
     },
 
+    // ".config" no chat: abre a janela de configurar e não manda nada
+    onBeforeMessageSend(_channelId: string, msg: any) {
+        if (String(msg?.content ?? "").trim().toLowerCase() !== ".config") return;
+        try { abrirConfigPainel(); } catch (e) { log("erro ao abrir o .config", e); }
+        return { cancel: true };
+    },
+
     async start() {
         // atualiza a lista de dúvida de quem nunca mexeu nela
         if (DUVIDA_FRASES_ANTIGAS.includes(settings.store.duvidaFrases)) settings.store.duvidaFrases = DUVIDA_FRASES;
@@ -4066,7 +4120,7 @@ export default definePlugin({
         } catch (e) { log("erro ao carregar", e); }
 
         estilo = el("style");
-        estilo.textContent = CSS + QR_CSS + CARTEIRA_CSS;
+        estilo.textContent = CSS + QR_CSS + CARTEIRA_CSS + CONFIG_CSS;
         document.head.append(estilo);
         estiloCores = el("style");
         document.head.append(estiloCores);
