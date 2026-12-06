@@ -14,7 +14,7 @@ echo.
 echo  Isso vai:
 echo    1. Instalar Git e Node.js (se ainda nao tiver)
 echo    2. Baixar o painel em %PASTA%
-echo    3. Fechar o Discord ^(normal e PTB^), instalar e abrir de novo
+echo    3. Fechar o Discord ^(normal, PTB e Canary^), instalar e abrir de novo
 echo.
 echo  Depois disso as atualizacoes chegam sozinhas.
 echo.
@@ -78,8 +78,9 @@ echo.
 echo  [5/5] Fechando o Discord e instalando...
 taskkill /IM Discord.exe /F >nul 2>nul
 taskkill /IM DiscordPTB.exe /F >nul 2>nul
+taskkill /IM DiscordCanary.exe /F >nul 2>nul
 timeout /t 3 /nobreak >nul
-rem instala em cada Discord que existir no PC (normal e PTB). Se ja tiver o Vencord oficial, troca pelo do painel
+rem instala em cada Discord que existir no PC (normal, PTB e Canary). Se ja tiver outro Vencord (oficial, DM Finance...), troca pelo do painel
 set "ACHOU="
 if exist "%LOCALAPPDATA%\Discord\Update.exe" (
     set "ACHOU=1"
@@ -91,8 +92,13 @@ if exist "%LOCALAPPDATA%\DiscordPTB\Update.exe" (
     echo    - Discord PTB
     call npx.cmd -y pnpm inject -branch ptb || call node scripts\runInstaller.mjs -- -repair -branch ptb || goto erro
 )
+if exist "%LOCALAPPDATA%\DiscordCanary\Update.exe" (
+    set "ACHOU=1"
+    echo    - Discord Canary
+    call npx.cmd -y pnpm inject -branch canary || call node scripts\runInstaller.mjs -- -repair -branch canary || goto erro
+)
 if not defined ACHOU (
-    echo  Nao achei o Discord nem o Discord PTB instalados neste PC.
+    echo  Nao achei o Discord, o PTB nem o Canary instalados neste PC.
     goto erro
 )
 
@@ -101,6 +107,9 @@ if exist "%LOCALAPPDATA%\Discord\Update.exe" (
 )
 if exist "%LOCALAPPDATA%\DiscordPTB\Update.exe" (
     start "" "%LOCALAPPDATA%\DiscordPTB\Update.exe" --processStart DiscordPTB.exe
+)
+if exist "%LOCALAPPDATA%\DiscordCanary\Update.exe" (
+    start "" "%LOCALAPPDATA%\DiscordCanary\Update.exe" --processStart DiscordCanary.exe
 )
 
 echo.
