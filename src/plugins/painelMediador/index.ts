@@ -3342,6 +3342,16 @@ const marcarCanais = seguro("marcarCanais", () => {
             if (!t.k.startsWith("st-")) {
                 // clique normal abre o canal; botão direito apaga a etiqueta
                 s.title = (t.dica ? t.dica + " · " : "") + "Botão direito para apagar";
+                // PAGO / PAGANDO da carteira: o clique mostra o Pix (para qual chave foi, status e comprovante)
+                const pix = t.k === "pago" ? filas[id]?.pago?.pix : undefined;
+                if (pix && pix !== ENVIANDO) {
+                    s.title = (t.dica ? t.dica + " · " : "") + "Clique: ver o Pix · Botão direito para apagar";
+                    s.style.cursor = "pointer";
+                    s.addEventListener("click", ev => {
+                        ev.preventDefault(); ev.stopPropagation();
+                        verPix(ambiente, pix).catch(e => showToast({ text: e?.message || "Não deu para abrir o Pix", variant: "critical" }));
+                    });
+                }
                 s.addEventListener("contextmenu", ev => {
                     ev.preventDefault(); ev.stopPropagation();
                     limparFlag(id, t.k);
