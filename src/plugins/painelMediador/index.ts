@@ -3048,7 +3048,7 @@ function atualizar() {
 
 /* ================= botão "Setar vitória" ================= */
 /* ================= respostas rápidas (barra de mensagem + janela flutuante) ================= */
-interface Resposta { nome?: string; texto: string; cmd?: string; } // cmd: comando escolhido; sem ele, é o número da posição
+interface Resposta { nome?: string; texto: string; cmd?: string; tecla?: string; } // cmd: comando escolhido; sem ele, é o número da posição. tecla: F1, Ctrl+1, Mouse4...
 let respostas: Resposta[] = [];
 let respostasFixas = false;              // janela flutuante no painel
 let popupRapidas: HTMLDivElement | null = null;
@@ -3096,6 +3096,47 @@ function trocarComando(channelId: string, msg: { content: string; }) {
     if (r && (ChannelStore.getChannel(channelId) as any)?.guild_id) msg.content = r.texto;
 }
 
+/* ---------- atalho de teclado / mouse: F1, F2, Ctrl+1, botões do lado do mouse ---------- */
+const MOUSE_NOME: Record<number, string> = { 1: "Mouse do meio", 3: "Mouse lado 1", 4: "Mouse lado 2" };
+/** nome do atalho; "" = tecla que não serve (letra sozinha atrapalharia digitar) */
+function nomeDaTecla(ev: KeyboardEvent): string {
+    const k = ev.key;
+    if (["Control", "Shift", "Alt", "Meta"].includes(k)) return "";
+    const mods = [ev.ctrlKey && "Ctrl", ev.altKey && "Alt", ev.shiftKey && "Shift"].filter(Boolean) as string[];
+    const f = /^F([1-9]|1[0-2])$/.test(k);
+    const base = f ? k : /^Digit\d$/.test(ev.code) ? ev.code.slice(5) : /^Numpad\d$/.test(ev.code) ? "Num" + ev.code.slice(6) : /^Key[A-Z]$/.test(ev.code) ? ev.code.slice(3) : "";
+    if (!base) return "";
+    // sem F: só vale com Ctrl ou Alt, para não disparar enquanto digita
+    if (!f && !ev.ctrlKey && !ev.altKey) return "";
+    // Ctrl+C, Ctrl+V... ficam com o Discord
+    if (!f && ev.ctrlKey && !ev.altKey && !ev.shiftKey && "ACVXZYF".includes(base)) return "";
+    return [...mods, base].join("+");
+}
+let gravandoTecla = false, ultimaTecla = 0;
+function usarAtalho(nome: string, ev: Event) {
+    if (!nome || gravandoTecla || !settings.store.respostasRapidas) return;
+    const r = respostas.find(x => x.tecla === nome);
+    if (!r) return;
+    ev.preventDefault(); ev.stopPropagation();
+    if (Date.now() - ultimaTecla < 700) return; // segurou a tecla: manda uma vez só
+    ultimaTecla = Date.now();
+    enviarResposta(r).then(ok => showToast({ text: ok ? `Enviado: ${rotuloResposta(r).slice(0, 40)}` : "Abra um canal para usar o atalho", variant: ok ? "success" : "critical" }));
+}
+const teclaGlobal = (ev: KeyboardEvent) => { if (!ev.repeat) usarAtalho(nomeDaTecla(ev), ev); };
+const mouseGlobal = (ev: MouseEvent) => { if (ev.button !== 0 && ev.button !== 2) usarAtalho(MOUSE_NOME[ev.button] ?? "", ev); };
+// botão do lado do mouse também faz "voltar/avançar" ao soltar: segura quando ele é um atalho
+const mouseSolta = (ev: MouseEvent) => { const n = MOUSE_NOME[ev.button]; if (n && !gravandoTecla && respostas.some(x => x.tecla === n)) { ev.preventDefault(); ev.stopPropagation(); } };
+function ligarAtalhos() {
+    document.addEventListener("keydown", teclaGlobal, true);
+    document.addEventListener("mousedown", mouseGlobal, true);
+    document.addEventListener("mouseup", mouseSolta, true);
+}
+function desligarAtalhos() {
+    document.removeEventListener("keydown", teclaGlobal, true);
+    document.removeEventListener("mousedown", mouseGlobal, true);
+    document.removeEventListener("mouseup", mouseSolta, true);
+}
+
 /** reserva, se o encaixe na caixa de mensagem (patches) parar de funcionar */
 let enviarOriginal: ((...a: any[]) => any) | null = null;
 function ligarComandos() {
@@ -3132,6 +3173,28 @@ function formResposta(inicial: Resposta | null, salvar: (r: Resposta) => void, c
     cmd.placeholder = "Comando (opcional) — ex: pg";
     cmd.maxLength = 20;
     cmd.value = inicial?.cmd ?? "";
+    // atalho: clica no campo e aperta F1, F2, Ctrl+1... ou um botão do lado do mouse
+    let tecla = inicial?.tecla ?? "";
+    const atalho = el("input", "pm-rap-input pm-rap-tecla") as HTMLInputElement;
+    atalho.readOnly = true;
+    atalho.placeholder = "Atalho (opcional) — clique e aperte F1, F2… ou botão do mouse";
+    atalho.value = tecla;
+    atalho.title = "Clique aqui e aperte a tecla. Apagar: Backspace";
+    atalho.onfocus = () => { gravandoTecla = true; atalho.placeholder = "Aperte F1, F2, Ctrl+1… ou o botão do lado do mouse"; };
+    atalho.onblur = () => { gravandoTecla = false; atalho.placeholder = "Atalho (opcional) — clique e aperte F1, F2… ou botão do mouse"; };
+    atalho.onkeydown = ev => {
+        ev.preventDefault(); ev.stopPropagation();
+        if (ev.key === "Escape" || ev.key === "Enter" || ev.key === "Tab") { atalho.blur(); return; }
+        if (ev.key === "Backspace" || ev.key === "Delete") { tecla = ""; atalho.value = ""; return; }
+        const n = nomeDaTecla(ev);
+        if (n) { tecla = n; atalho.value = n; erro.textContent = ""; }
+        else erro.textContent = "Use F1 a F12, ou Ctrl/Alt + número ou letra.";
+    };
+    atalho.onmousedown = ev => {
+        const n = MOUSE_NOME[ev.button];
+        if (n && document.activeElement === atalho) { ev.preventDefault(); ev.stopPropagation(); tecla = n; atalho.value = n; }
+    };
+    atalho.oncontextmenu = ev => ev.preventDefault();
     const erro = el("div", "pm-rap-form-erro");
     const texto = el("textarea", "pm-rap-input pm-rap-area") as HTMLTextAreaElement;
     texto.placeholder = "Mensagem que vai ser enviada";
@@ -3145,10 +3208,12 @@ function formResposta(inicial: Resposta | null, salvar: (r: Resposta) => void, c
         if (!t) { texto.focus(); return; }
         const c = limparCmd(cmd.value);
         const igual = c && respostas.find(x => x !== inicial && x.cmd === c);
+        const mesmaTecla = tecla && respostas.find(x => x !== inicial && x.tecla === tecla);
         erro.textContent = c.startsWith("/") ? "O comando não pode começar com / (o Discord usa para os dele)."
-            : igual ? `O comando "${c}" já é de "${rotuloResposta(igual).slice(0, 30)}".` : "";
-        if (erro.textContent) { cmd.focus(); return; }
-        salvar({ nome: nome.value.trim() || undefined, texto: t, cmd: c || undefined });
+            : igual ? `O comando "${c}" já é de "${rotuloResposta(igual).slice(0, 30)}".`
+            : mesmaTecla ? `O atalho ${tecla} já é de "${rotuloResposta(mesmaTecla).slice(0, 30)}".` : "";
+        if (erro.textContent) { (mesmaTecla && !igual ? atalho : cmd).focus(); return; }
+        salvar({ nome: nome.value.trim() || undefined, texto: t, cmd: c || undefined, tecla: tecla || undefined });
     };
     ok.onclick = confirmar;
     no.onclick = cancelar;
@@ -3162,7 +3227,7 @@ function formResposta(inicial: Resposta | null, salvar: (r: Resposta) => void, c
     cmd.onkeydown = teclas;
     texto.onkeydown = teclas;
     bts.append(no, ok);
-    f.append(nome, cmd, texto, erro, bts);
+    f.append(nome, cmd, atalho, texto, erro, bts);
     setTimeout(() => (inicial ? texto : nome).focus());
     return f;
 }
@@ -3203,6 +3268,7 @@ function abrirRapidas(channelId: string, ancora: DOMRect) {
             bt.append(el("span", "pm-rap-nome", rotuloResposta(r)));
             if (r.nome) bt.append(el("span", "pm-rap-prev", textoLegivel(r.texto)));
             if (settings.store.atalhosRespostas) bt.append(el("kbd", "pm-rap-kbd", comandoDe(r, i)));
+            if (r.tecla) bt.append(el("kbd", "pm-rap-kbd pm-rap-kbd-tecla", r.tecla));
             bt.title = `${textoLegivel(r.texto)}\n\nClique: enviar · Botão direito: colocar na caixa para editar antes`;
             bt.onclick = async () => {
                 if (await enviarResposta(r, channelId)) fecharRapidas();
@@ -3987,6 +4053,8 @@ const CSS = `
 .pm-rap-frase.pm-erro { border-color: #f23f43; }
 .pm-rap-nome { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 1; min-width: 0; }
 .pm-rap-prev { flex: 1; min-width: 0; font-size: 11px; color: #80848e; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pm-rap-tecla { cursor: pointer; caret-color: transparent; }
+.pm-rap-kbd-tecla { color: #c9cdfb !important; margin-left: 4px !important; }
 .pm-rap-kbd { margin-left: auto; flex-shrink: 0; font: 700 9px var(--font-code, monospace); color: #949ba4; background: #2b2d31;
   border: 1px solid #3f4147; border-bottom-width: 2px; border-radius: 4px; padding: 1px 4px; }
 .pm-rap-acoes { display: flex; flex-direction: column; justify-content: center; gap: 2px; opacity: 0; transition: opacity .1s; }
@@ -4252,6 +4320,7 @@ export default definePlugin({
 
         verificador = setInterval(verificarCanais, 60_000);
         pagueAqui = setInterval(seguro("pague aqui aberto", conferirPagueAqui), 15_000);
+        ligarAtalhos();
         setTimeout(seguro("pague aqui aberto", conferirPagueAqui), 4000);
         setTimeout(verificarCanais, 5000);
         conferidorPix = setInterval(() => {
@@ -4281,6 +4350,7 @@ export default definePlugin({
         fecharResumo();
         document.removeEventListener("keydown", atalhoResumo);
         desligarComandos();
+        desligarAtalhos();
         estiloCores?.remove();
         estiloCores = null;
         if (conferidorPix) clearInterval(conferidorPix);
