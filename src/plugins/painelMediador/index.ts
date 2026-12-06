@@ -30,7 +30,7 @@ import { conferirPrint, type Laudo } from "./prints";
 import { lerModo, type Modo, porEmojis, regraVale, semDados, semMencoes, TIPOS_REGRA, type TipoRegra } from "./regrasIA";
 import { diferencas, lerCobranca, lerRecebido, type Recebido, referencia } from "./recebidos";
 import { type Pedacos, Sincronia } from "./sincronia";
-import { abrirConfig, type CampoExtra, CONFIG_CSS, type SecaoExtra } from "./configJanela";
+import { abrirConfig, type CampoExtra, CONFIG_CSS, type LinhaExtra, type SecaoExtra } from "./configJanela";
 import { abrirJanelaQr, type Chave, fecharQr, imagemDoQr, lerValor, QR_CSS, reais } from "./qrJanela";
 import { ChannelStore, DraftType, EmojiStore, GuildChannelStore, GuildMemberStore, GuildStore, Menu, MessageActions, MessageStore, NavigationRouter, Parser, PermissionsBits, PermissionStore, React, ReadStateStore, RestAPI, SelectedChannelStore, SelectedGuildStore, showToast, UploadHandler, UserStore } from "@webpack/common";
 
@@ -392,6 +392,7 @@ const settings = definePluginSettings({
 
     /* ---- personalizar ---- */
     temaCor: { type: OptionType.STRING, description: "Cor de destaque do painel (vazio = cores originais). Mais fácil: digite .config no chat", default: "", onChange: () => aplicarCores() },
+    orgsConfig: { type: OptionType.STRING, description: "Orgs adicionadas na mão no .config (IDs)", default: "", hidden: true },
     etiquetasCfg: { type: OptionType.STRING, description: "Etiquetas escondidas e renomeadas (pelo .config)", default: "{}", hidden: true },
     tamanhoQr: { type: OptionType.NUMBER, description: "Tamanho do QR Code Pix (pixels)", default: 236 },
     tagPagar: { type: OptionType.BOOLEAN, description: "Etiqueta PAGAR EM / PAGAR", default: true },
@@ -2653,13 +2654,17 @@ function extrasDoConfig(canalAtual?: string): SecaoExtra[] {
     for (const g of Object.keys(novaSala)) gids.add(g);
     for (const p of historico.partidas.slice(-300)) if (p.orgId) gids.add(p.orgId);
     for (const txt of [settings.store.vitoriaPorOrg, settings.store.woPorOrg]) for (const par of String(txt ?? "").split(/[,;\n]/)) { const id = par.split("=")[0].trim(); if (/^\d{15,}$/.test(id)) gids.add(id); }
+    // adicionadas na mão no .config
+    const naMao = String(settings.store.orgsConfig ?? "").split(",").map(x => x.trim()).filter(x => /^\d{15,}$/.test(x));
+    for (const g of naMao) gids.add(g);
+    const mudarNaMao = (l: string[]) => { settings.store.orgsConfig = [...new Set(l)].join(","); };
     const orgs = [...gids].map(g => GuildStore.getGuild(g)).filter(Boolean) as any[];
     orgs.sort((a, b) => (b.id === atual?.guild_id ? 1 : 0) - (a.id === atual?.guild_id ? 1 : 0) || a.name.localeCompare(b.name));
     const minutos = (g: string) => { const m = minutosWo(g); return [...new Set([2, 3, 5, 10, 15, m])].sort((a, b) => a - b).map(x => [String(x), `${x} min`] as [string, string]); };
     const secOrgs: SecaoExtra = {
         titulo: "Orgs", ajuda: `Comando de vitória, tempo do W.O. e valor da nova sala de cada org. Vazio = padrão (${padraoV} · ${padraoWo} min).`,
         vazio: "Nenhuma org ainda: abra um canal de fila e digite .config lá.",
-        linhas: orgs.map(g => {
+        linhas: orgs.map((g): LinhaExtra => {
             const sala = novaSala[g.id];
             return {
                 nome: g.name + (g.id === atual?.guild_id ? " (aberta agora)" : ""),
@@ -2672,10 +2677,20 @@ function extrasDoConfig(canalAtual?: string): SecaoExtra[] {
                             fecharCfg();
                             configurarSala(g.name, sala, t => extrairChave(t)?.valor, x => { novaSala[g.id] = x; salvarNovaSala(); showToast({ text: "Valor e chave da nova sala salvos", variant: "success" }); });
                         }
-                    }
+                    },
+                    ...naMao.includes(g.id) ? [{ tipo: "botao", rotulo: "Tirar da lista", perigo: true, acao: () => mudarNaMao(naMao.filter(x => x !== g.id)) } as CampoExtra] : []
                 ]
             };
-        })
+        }).concat([{
+            // qualquer servidor em que você está
+            nome: "+ Adicionar org", descricao: "Escolha um servidor seu para configurar",
+            campos: [{
+                tipo: "escolha", valor: "",
+                opcoes: [["", "Escolher servidor…"], ...(Object.values(GuildStore.getGuilds()) as any[]).filter(g => !gids.has(g.id))
+                    .sort((a, b) => a.name.localeCompare(b.name)).map(g => [g.id, g.name] as [string, string])],
+                mudar: v => { if (v) mudarNaMao([...naMao, v]); }
+            }]
+        }])
     };
 
     /* regras da IA: canais marcados + o canal aberto */
@@ -2687,12 +2702,24 @@ function extrasDoConfig(canalAtual?: string): SecaoExtra[] {
     };
     const idsRegra = Object.keys(regrasIA);
     if (atual?.guild_id && !regrasIA[atual.id]) idsRegra.unshift(atual.id);
+    /* canais de texto das orgs da lista (para os "+ Adicionar") */
+    const canaisDasOrgs = (fora: (id: string) => boolean): [string, string][] => orgs.flatMap(g =>
+        (Object.values(ChannelStore.getMutableGuildChannelsForGuild(g.id) ?? {}) as any[])
+            .filter(c => (c.type === 0 || c.type === 5) && !fora(c.id) && PermissionStore.can(PermissionsBits.VIEW_CHANNEL, c))
+            .sort((a, b) => (a.position ?? 0) - (b.position ?? 0))
+            .map(c => [c.id, `${g.name} · #${c.name}`] as [string, string]));
     const secRegras: SecaoExtra = {
-        titulo: "Regras da IA", ajuda: "Canais que a IA lê antes de responder. Para marcar um canal novo, digite .config dentro dele.",
-        linhas: idsRegra.map(id => ({
-            nome: nomeCanal(id) + (id === atual?.id && !regrasIA[id] ? " (aberto agora)" : ""), descricao: orgDoCanal(id),
-            campos: [{ tipo: "escolha", valor: regrasIA[id] ?? "", opcoes: tiposRegra, mudar: v => marcarRegra(id, v) }]
-        }))
+        titulo: "Regras da IA", ajuda: "Canais que a IA lê antes de responder. Escolha o tipo de cada um.",
+        linhas: [
+            ...idsRegra.map((id): LinhaExtra => ({
+                nome: nomeCanal(id) + (id === atual?.id && !regrasIA[id] ? " (aberto agora)" : ""), descricao: orgDoCanal(id),
+                campos: [{ tipo: "escolha", valor: regrasIA[id] ?? "", opcoes: tiposRegra, mudar: v => marcarRegra(id, v) }]
+            })),
+            {
+                nome: "+ Adicionar canal de regras", descricao: "Entra como \"Regras gerais\"; depois troque o tipo se precisar",
+                campos: [{ tipo: "escolha", valor: "", opcoes: [["", "Escolher canal…"], ...canaisDasOrgs(id => !!regrasIA[id])], mudar: v => { if (v) marcarRegra(v, "geral"); } }]
+            }
+        ]
     };
 
     /* filas de mediadores vigiadas */
@@ -2706,7 +2733,22 @@ function extrasDoConfig(canalAtual?: string): SecaoExtra[] {
             ...atual?.guild_id && !vigiando(atual.id) ? [{
                 nome: `${nomeCanal(atual.id)} (aberto agora)`, descricao: "Vigia a mensagem da fila que está na tela",
                 campos: [{ tipo: "botao", rotulo: "Vigiar esta fila", acao: () => vigiarCanal(atual.id) }] as CampoExtra[]
-            }] : []
+            }] : [],
+            {
+                nome: "+ Vigiar outra fila", descricao: "Escolha o canal da fila de mediadores (ele abre para achar a mensagem da fila)",
+                campos: [{
+                    tipo: "escolha", valor: "", opcoes: [["", "Escolher canal…"], ...canaisDasOrgs(id => vigiando(id))],
+                    mudar: v => {
+                        if (!v) return;
+                        const carregado = ((MessageStore.getMessages(v) as any)?.toArray?.() ?? []).length > 0;
+                        if (carregado) { vigiarCanal(v); return; }
+                        // a mensagem da fila só aparece com o canal aberto
+                        fecharCfg();
+                        irPara((ChannelStore.getChannel(v) as any)?.guild_id, v);
+                        setTimeout(() => vigiarCanal(v), 2500);
+                    }
+                }] as CampoExtra[]
+            }
         ]
     };
 
