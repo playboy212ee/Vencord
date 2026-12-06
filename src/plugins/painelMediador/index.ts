@@ -30,7 +30,7 @@ import { conferirPrint, type Laudo } from "./prints";
 import { lerModo, type Modo, porEmojis, regraVale, semDados, semMencoes, TIPOS_REGRA, type TipoRegra } from "./regrasIA";
 import { diferencas, lerCobranca, lerRecebido, type Recebido, referencia } from "./recebidos";
 import { type Pedacos, Sincronia } from "./sincronia";
-import { abrirConfig, CONFIG_CSS } from "./configJanela";
+import { abrirConfig, type CampoExtra, CONFIG_CSS, type SecaoExtra } from "./configJanela";
 import { abrirJanelaQr, type Chave, fecharQr, imagemDoQr, lerValor, QR_CSS, reais } from "./qrJanela";
 import { ChannelStore, DraftType, EmojiStore, GuildChannelStore, GuildMemberStore, GuildStore, Menu, MessageActions, MessageStore, NavigationRouter, Parser, PermissionsBits, PermissionStore, React, ReadStateStore, RestAPI, SelectedChannelStore, SelectedGuildStore, showToast, UploadHandler, UserStore } from "@webpack/common";
 
@@ -264,6 +264,11 @@ const settings = definePluginSettings({
         description: "Comando que o botão 'Setar vitória' responde",
         default: ".v"
     },
+    sireneMarcacoes: {
+        type: OptionType.NUMBER,
+        description: "Sirene quando te marcam X vezes na mesma fila sem você responder (0 = desligado)",
+        default: 3
+    },
     botoesAviso: {
         type: OptionType.BOOLEAN,
         description: "Botões de aviso na fila: 'Manda tua chave', 'Pix enviado', 'Entrando agora' e 'Resultado da análise'",
@@ -461,6 +466,7 @@ interface Fila {
     vencedor?: { ids: string[]; nome?: string; em: number; };   // "Vencedor definido!" do bot
     rvPor?: string;                                  // quem pediu o RV que vale
     marcado?: boolean;                               // te marcaram nessa aposta
+    mencs?: number[];                                // quando te marcaram (as depois da sua última resposta contam para a sirene)
     jog?: string[];                                  // os 2 jogadores
     modo?: string;                                   // "1x1", "2x2"... (para a IA saber quais regras valem)
     gelo?: "infinito" | "normal";
@@ -1181,6 +1187,19 @@ function processarFila(m: any) {
         mudou = true;
         historico.marcadas.push({ channelId: canal.id, canal: canal.name, valor: valorDaFila(canal.id, canal.name), em: agora, ...orgDe(canal.guild_id) });
         salvarHistorico();
+    }
+
+    // te marcaram X vezes sem você responder: sirene (só mensagem nova, não as que carregam ao abrir)
+    const x = Number(settings.store.sireneMarcacoes) || 0;
+    if (x > 0 && eu && canal && autor.id !== eu && !autor.bot && Date.now() - agora < 120_000 && (m.mentions ?? []).some((u: any) => (u?.id ?? u) === eu)) {
+        f.mencs = [...(f.mencs ?? []).filter(t => t > (f.resp ?? 0) && t !== agora), agora].slice(-30);
+        mudou = true;
+        if (f.mencs.length % x === 0) {
+            sirene();
+            showToast({ text: `#${canal.name}: te marcaram ${f.mencs.length}x sem resposta`, variant: "critical" });
+            try { new Notification(`Te marcaram ${f.mencs.length}x`, { body: `#${canal.name} · ${GuildStore.getGuild(canal.guild_id)?.name ?? ""}` }); } catch { }
+            log(`#${canal.name}: ${f.mencs.length} marcações sem resposta -> sirene`);
+        }
     }
 
     // jogador marcado como golpe apareceu nessa fila?
@@ -2608,7 +2627,113 @@ function cssDoTema(cor?: string): string {
 }
 
 /* ================= .config: todas as opções numa janela ================= */
-function abrirConfigPainel() {
+/** partes do .config que não são opções simples: por org, por canal e listas */
+function extrasDoConfig(canalAtual?: string): SecaoExtra[] {
+    const fecharCfg = () => document.querySelector(".pmcfg-fundo")?.remove();
+    const nomeCanal = (id: string) => { const c: any = ChannelStore.getChannel(id); return c ? `#${c.name}` : "#canal apagado"; };
+    const orgDoCanal = (id: string) => GuildStore.getGuild((ChannelStore.getChannel(id) as any)?.guild_id)?.name ?? "";
+    const atual: any = canalAtual ? ChannelStore.getChannel(canalAtual) : null;
+    const padraoV = (settings.store.textoVitoria || ".v").trim(), padraoWo = Number(settings.store.minutosWo) || 5;
+
+    /* orgs: onde você media (tem fila, sala, comando ou W.O. próprio) + a org aberta agora */
+    const gids = new Set<string>();
+    if (atual?.guild_id) gids.add(atual.guild_id);
+    for (const id of Object.keys(filas)) { const g = (ChannelStore.getChannel(id) as any)?.guild_id; if (g) gids.add(g); }
+    for (const a of analises) if (a.guildId) gids.add(a.guildId);
+    for (const g of Object.keys(novaSala)) gids.add(g);
+    for (const p of historico.partidas.slice(-300)) if (p.orgId) gids.add(p.orgId);
+    for (const txt of [settings.store.vitoriaPorOrg, settings.store.woPorOrg]) for (const par of String(txt ?? "").split(/[,;\n]/)) { const id = par.split("=")[0].trim(); if (/^\d{15,}$/.test(id)) gids.add(id); }
+    const orgs = [...gids].map(g => GuildStore.getGuild(g)).filter(Boolean) as any[];
+    orgs.sort((a, b) => (b.id === atual?.guild_id ? 1 : 0) - (a.id === atual?.guild_id ? 1 : 0) || a.name.localeCompare(b.name));
+    const minutos = (g: string) => { const m = minutosWo(g); return [...new Set([2, 3, 5, 10, 15, m])].sort((a, b) => a - b).map(x => [String(x), `${x} min`] as [string, string]); };
+    const secOrgs: SecaoExtra = {
+        titulo: "Orgs", ajuda: `Comando de vitória, tempo do W.O. e valor da nova sala de cada org. Vazio = padrão (${padraoV} · ${padraoWo} min).`,
+        vazio: "Nenhuma org ainda: abra um canal de fila e digite .config lá.",
+        linhas: orgs.map(g => {
+            const sala = novaSala[g.id];
+            return {
+                nome: g.name + (g.id === atual?.guild_id ? " (aberta agora)" : ""),
+                campos: [
+                    { tipo: "texto", titulo: "Vitória", valor: comandoVitoria(g.id), placeholder: padraoV, mudar: v => salvarVitoriaDaOrg(g.id, v) },
+                    { tipo: "escolha", titulo: "W.O.", valor: String(minutosWo(g.id)), opcoes: minutos(g.id), mudar: v => salvarWoDaOrg(g.id, Number(v)) },
+                    {
+                        tipo: "botao", rotulo: sala ? `Sala: ${reais(sala.cents / 100)}` : "Valor da nova sala",
+                        acao: () => {
+                            fecharCfg();
+                            configurarSala(g.name, sala, t => extrairChave(t)?.valor, x => { novaSala[g.id] = x; salvarNovaSala(); showToast({ text: "Valor e chave da nova sala salvos", variant: "success" }); });
+                        }
+                    }
+                ]
+            };
+        })
+    };
+
+    /* regras da IA: canais marcados + o canal aberto */
+    const tiposRegra: [string, string][] = [["", "Não é canal de regras"], ...TIPOS_REGRA.map(([t, n]) => [t, n] as [string, string])];
+    const marcarRegra = (id: string, t: string) => {
+        if (t) regrasIA[id] = t as TipoRegra; else delete regrasIA[id];
+        delete regrasLidas[id];
+        salvarRegras();
+    };
+    const idsRegra = Object.keys(regrasIA);
+    if (atual?.guild_id && !regrasIA[atual.id]) idsRegra.unshift(atual.id);
+    const secRegras: SecaoExtra = {
+        titulo: "Regras da IA", ajuda: "Canais que a IA lê antes de responder. Para marcar um canal novo, digite .config dentro dele.",
+        linhas: idsRegra.map(id => ({
+            nome: nomeCanal(id) + (id === atual?.id && !regrasIA[id] ? " (aberto agora)" : ""), descricao: orgDoCanal(id),
+            campos: [{ tipo: "escolha", valor: regrasIA[id] ?? "", opcoes: tiposRegra, mudar: v => marcarRegra(id, v) }]
+        }))
+    };
+
+    /* filas de mediadores vigiadas */
+    const secVigias: SecaoExtra = {
+        titulo: "Filas vigiadas", ajuda: "Sirene quando te tiram da fila de mediadores.",
+        linhas: [
+            ...vigias.map(v => ({
+                nome: v.titulo || "Fila", descricao: `${nomeCanal(v.channelId)} · ${orgDoCanal(v.channelId)}${v.estava ? "" : " · você não está nela"}`,
+                campos: [{ tipo: "botao", rotulo: "Parar", perigo: true, acao: () => pararVigia(x => x === v) }] as CampoExtra[]
+            })),
+            ...atual?.guild_id && !vigiando(atual.id) ? [{
+                nome: `${nomeCanal(atual.id)} (aberto agora)`, descricao: "Vigia a mensagem da fila que está na tela",
+                campos: [{ tipo: "botao", rotulo: "Vigiar esta fila", acao: () => vigiarCanal(atual.id) }] as CampoExtra[]
+            }] : []
+        ]
+    };
+
+    /* etiquetas colocadas/tiradas na mão */
+    const nomes = (l?: string[]) => (l ?? []).map(nomeDaEtq).join(", ");
+    const secEtq: SecaoExtra = {
+        titulo: "Etiquetas por canal", ajuda: "O que você colocou ou tirou na mão (botão direito no canal).",
+        linhas: [
+            ...Object.entries(etqCanal).map(([id, m]) => ({
+                nome: nomeCanal(id), descricao: [m.add?.length && `colocadas: ${nomes(m.add)}`, m.del?.length && `tiradas: ${nomes(m.del)}`].filter(Boolean).join(" · "),
+                campos: [{ tipo: "botao", rotulo: "Voltar ao automático", acao: () => { delete etqCanal[id]; salvarEtqCanal(); atualizar(); } }] as CampoExtra[]
+            })),
+            ...atual?.guild_id ? [{
+                nome: `${nomeCanal(atual.id)} (aberto agora)`, descricao: "Colocar uma etiqueta neste canal",
+                campos: [{
+                    tipo: "escolha", valor: "", opcoes: [["", "Escolher etiqueta…"], ...ETIQUETAS.filter(e => e.tipo !== "troco").map(e => [e.tipo, nomeDaEtq(e.tipo)] as [string, string])],
+                    mudar: v => { if (v) mudarEtqCanal(atual.id, v, true); }
+                }] as CampoExtra[]
+            }] : []
+        ]
+    };
+
+    /* respostas rápidas */
+    const secRap: SecaoExtra = {
+        titulo: "Respostas rápidas", ajuda: "Para criar, editar, mudar comando e atalho, abra a janela das respostas.",
+        linhas: [
+            {
+                nome: `${respostas.length} resposta(s)`, descricao: "Comando no chat, clique ou atalho (F1, F2, mouse...)",
+                campos: [{ tipo: "botao", rotulo: "Abrir respostas rápidas", acao: () => { fecharCfg(); abrirRapidas(canalAtual ?? SelectedChannelStore.getChannelId() ?? "", new DOMRect(window.innerWidth / 2 + 180, 90, 0, 0)); } }]
+            },
+            ...respostas.map((r, i) => ({ nome: rotuloResposta(r).slice(0, 60), descricao: [`comando: ${comandoDe(r, i)}`, r.tecla && `atalho: ${r.tecla}`].filter(Boolean).join(" · "), campos: [] as CampoExtra[] }))
+        ]
+    };
+    return [secOrgs, secVigias, secRegras, secEtq, secRap];
+}
+
+function abrirConfigPainel(canalAtual?: string) {
     const def = settings.def as Record<string, any>, store = settings.store as Record<string, any>;
     const tipos: Record<number, "bool" | "texto" | "numero"> = { [OptionType.BOOLEAN]: "bool", [OptionType.STRING]: "texto", [OptionType.NUMBER]: "numero" };
     abrirConfig({
@@ -2633,7 +2758,8 @@ function abrirConfigPainel() {
             if (Object.keys(novo).length) cfg[tipo] = novo; else delete cfg[tipo];
             store.etiquetasCfg = JSON.stringify(cfg);
             atualizar();
-        }
+        },
+        extras: () => extrasDoConfig(canalAtual)
     });
 }
 
@@ -3837,15 +3963,17 @@ const menuCanalVigia: NavContextMenuPatchCallback = (children, { channel }: any)
     }
     children.push(React.createElement(Menu.MenuItem, {
         id: "pm-vigia-canal", label: "Vigiar fila deste canal (sirene se me tirarem)",
-        action: () => {
-            const msgs: any[] = (MessageStore.getMessages(channel.id) as any)?.toArray?.() ?? [];
-            const doBot = msgs.filter(m => doApp(m) && temCaixa(m)).reverse();
-            const m = doBot.find(estouNaLista) ?? doBot.find(x => /fila/i.test(tituloDa(x))) ?? doBot[0];
-            if (m) vigiarFila(m);
-            else showToast({ text: "Abra o canal primeiro (a mensagem da fila precisa aparecer na tela) e tente de novo", variant: "critical" });
-        }
+        action: () => vigiarCanal(channel.id)
     }));
 };
+/** vigia a última mensagem de fila do bot que já está carregada no canal */
+function vigiarCanal(channelId: string) {
+    const msgs: any[] = (MessageStore.getMessages(channelId) as any)?.toArray?.() ?? [];
+    const doBot = msgs.filter(m => doApp(m) && temCaixa(m)).reverse();
+    const m = doBot.find(estouNaLista) ?? doBot.find(x => /fila/i.test(tituloDa(x))) ?? doBot[0];
+    if (m) vigiarFila(m);
+    else showToast({ text: "Abra o canal primeiro (a mensagem da fila precisa aparecer na tela) e tente de novo", variant: "critical" });
+}
 
 const menuMensagem: NavContextMenuPatchCallback = (children, { message }: any) => {
     const canal: any = message && ChannelStore.getChannel(message.channel_id);
@@ -4258,7 +4386,7 @@ export default definePlugin({
     // ".config" no chat: abre a janela de configurar e não manda nada
     onBeforeMessageSend(_channelId: string, msg: any) {
         if (String(msg?.content ?? "").trim().toLowerCase() !== ".config") return;
-        try { abrirConfigPainel(); } catch (e) { log("erro ao abrir o .config", e); }
+        try { abrirConfigPainel(_channelId); } catch (e) { log("erro ao abrir o .config", e); }
         return { cancel: true };
     },
 

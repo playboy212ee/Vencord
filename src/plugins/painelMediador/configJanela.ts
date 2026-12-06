@@ -19,7 +19,17 @@ export interface AmbienteConfig {
     /** etiquetas dos canais: esconder e renomear cada uma */
     etiquetas?(): { tipo: string; padrao: string; descricao: string; off: boolean; nome: string; }[];
     mudarEtiqueta?(tipo: string, x: { off?: boolean; nome?: string; }): void;
+    /** o que hoje é por org, por canal ou por lista (vitória, W.O., sala, regras, filas vigiadas...) */
+    extras?(): SecaoExtra[];
 }
+
+export type CampoExtra =
+    | { tipo: "texto"; valor: string; placeholder?: string; titulo?: string; mudar(v: string): void; }
+    | { tipo: "escolha"; valor: string; opcoes: [string, string][]; titulo?: string; mudar(v: string): void; }
+    | { tipo: "botao"; rotulo: string; perigo?: boolean; acao(): void; }
+    | { tipo: "info"; texto: string; };
+export interface LinhaExtra { nome: string; descricao?: string; campos: CampoExtra[]; }
+export interface SecaoExtra { titulo: string; ajuda?: string; vazio?: string; linhas: LinhaExtra[]; }
 
 /** temas prontos: um clique troca a cor de destaque do painel inteiro */
 export const TEMAS: [string, string][] = [
@@ -84,7 +94,8 @@ export function abrirConfig(amb: AmbienteConfig) {
     const busca = el("input", "pmcfg-in pmcfg-busca");
     busca.placeholder = "Procurar opção (ex: cor, pix, vitória, alerta…)";
     const lista = el("div", "pmcfg-lista");
-    card.append(busca, lista);
+    const nav = el("div", "pmcfg-nav");
+    card.append(busca, nav, lista);
 
     const linha = (o: OpcaoConfig) => {
         const nome = el("div", "pmcfg-nome", o.descricao || nomeBonito(o.chave));
@@ -156,25 +167,72 @@ export function abrirConfig(amb: AmbienteConfig) {
         return l;
     };
 
+    /** linha de uma seção extra (org, canal, fila vigiada...) */
+    const linhaExtra = (x: LinhaExtra) => {
+        const campos = x.campos.map(c => {
+            if (c.tipo === "info") return el("span", "pmcfg-sub", c.texto);
+            if (c.tipo === "botao") {
+                const b = el("button", "pmcfg-bt" + (c.perigo ? " pmcfg-bt-perigo" : ""), c.rotulo);
+                b.onclick = () => { c.acao(); desenhar(); };
+                return b;
+            }
+            if (c.tipo === "escolha") {
+                const s = el("select", "pmcfg-in");
+                for (const [v, t] of c.opcoes) s.append(new Option(t, v));
+                s.value = c.valor;
+                if (c.titulo) { s.title = c.titulo; s.setAttribute("aria-label", c.titulo); }
+                s.onchange = () => { c.mudar(s.value); desenhar(); };
+                return c.titulo ? el("label", "pmcfg-rot", el("span", "", c.titulo), s) : s;
+            }
+            const i = el("input", "pmcfg-in pmcfg-curto");
+            i.value = c.valor;
+            i.placeholder = c.placeholder ?? "";
+            if (c.titulo) { i.title = c.titulo; i.setAttribute("aria-label", c.titulo); }
+            i.onchange = () => c.mudar(i.value.trim());
+            return c.titulo ? el("label", "pmcfg-rot", el("span", "", c.titulo), i) : i;
+        });
+        const l = el("div", "pmcfg-op pmcfg-op-larga", el("div", "pmcfg-info", el("div", "pmcfg-nome", x.nome), x.descricao ? el("div", "pmcfg-chave", x.descricao) : null),
+            el("div", "pmcfg-campo pmcfg-campo-extra", ...campos));
+        l.dataset.busca = `${x.nome} ${x.descricao ?? ""}`.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+        return l;
+    };
+
     function desenhar() {
+        const topo = lista.scrollTop;
         const ops = amb.opcoes();
         const cores = ops.filter(o => /^cor/i.test(o.chave)), resto = ops.filter(o => !/^cor/i.test(o.chave));
         const liga = resto.filter(o => o.tipo === "bool"), campos = resto.filter(o => o.tipo !== "bool");
         const etqs = amb.etiquetas?.() ?? [];
-        lista.replaceChildren(
-            ...etqs.length ? [el("div", "pmcfg-h", "Etiquetas: esconder e renomear")] : [], ...etqs.map(linhaEtiqueta),
-            el("div", "pmcfg-h", "Liga / desliga"), ...liga.map(linha),
-            el("div", "pmcfg-h", "Textos, palavras e números"), ...campos.map(linha),
-            ...cores.length ? [el("div", "pmcfg-h", "Cores das etiquetas")] : [], ...cores.map(linha),
-            el("div", "pmcfg-nada", "Nenhuma opção com esse nome.")
-        );
+        const extras = amb.extras?.() ?? [];
+        const secoes: [string, (HTMLElement | null)[]][] = [
+            ...extras.map(sx => [sx.titulo, [
+                sx.ajuda ? el("div", "pmcfg-ajuda", sx.ajuda) : null,
+                ...sx.linhas.length ? sx.linhas.map(linhaExtra) : [el("div", "pmcfg-ajuda", sx.vazio ?? "Nada aqui ainda.")]
+            ]] as [string, (HTMLElement | null)[]]),
+            ...etqs.length ? [["Etiquetas: esconder e renomear", etqs.map(linhaEtiqueta)] as [string, HTMLElement[]]] : [],
+            ["Liga / desliga", liga.map(linha)],
+            ["Textos, palavras e números", campos.map(linha)],
+            ...cores.length ? [["Cores das etiquetas", cores.map(linha)] as [string, HTMLElement[]]] : []
+        ];
+        // atalhos para pular direto para cada parte
+        nav.replaceChildren(...secoes.map(([t], i) => {
+            const b = el("button", "pmcfg-pular", t.replace(/:.*/, ""));
+            b.onclick = () => { busca.value = ""; filtrar(); lista.querySelector<HTMLElement>(`[data-secao="${i}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" }); };
+            return b;
+        }));
+        lista.replaceChildren(...secoes.flatMap(([t, itens], i) => {
+            const h = el("div", "pmcfg-h", t);
+            h.dataset.secao = String(i);
+            return [h, ...itens.filter((x): x is HTMLElement => !!x)];
+        }), el("div", "pmcfg-nada", "Nenhuma opção com esse nome."));
         filtrar();
+        lista.scrollTop = topo;
     }
     function filtrar() {
         const q = busca.value.trim().toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
         let achou = 0;
         lista.querySelectorAll<HTMLElement>(".pmcfg-op").forEach(l => { const v = !q || l.dataset.busca!.includes(q); l.hidden = !v; if (v) achou++; });
-        lista.querySelectorAll<HTMLElement>(".pmcfg-h").forEach(h => { h.hidden = !!q; });
+        lista.querySelectorAll<HTMLElement>(".pmcfg-h, .pmcfg-ajuda").forEach(h => { h.hidden = !!q; });
         (lista.querySelector(".pmcfg-nada") as HTMLElement).hidden = achou > 0;
     }
     busca.oninput = filtrar;
@@ -232,4 +290,16 @@ export const CONFIG_CSS = `
 .pmcfg-etq-off { opacity: .35; text-decoration: line-through; }
 .pmcfg-etq-nome { width: 150px; flex: 0 1 150px !important; }
 .pmcfg-in:disabled { opacity: .4; }
+.pmcfg-nav { display: flex; flex-wrap: wrap; gap: 4px; margin-top: -4px; }
+.pmcfg-pular { background: none; border: 1px solid #ffffff1a; color: #c9c4d6; border-radius: 99px; padding: 2px 9px; font: inherit; font-size: 11.5px; cursor: pointer; }
+.pmcfg-pular:hover { border-color: var(--pmcfg-acc); color: #fff; }
+.pmcfg-ajuda { font-size: 12px; color: #a49eb5; padding: 0 8px 4px; }
+.pmcfg-campo-extra { flex-wrap: wrap; }
+.pmcfg-curto { width: 110px; }
+.pmcfg-rot { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: #a49eb5; }
+.pmcfg-bt { background: color-mix(in srgb, var(--pmcfg-acc) 22%, #2a2633); color: #fff; border: 0; border-radius: 7px; padding: 6px 10px; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.pmcfg-bt:hover { background: color-mix(in srgb, var(--pmcfg-acc) 38%, #2a2633); }
+.pmcfg-bt-perigo { background: #3a1f24; color: #ffb4b4; }
+.pmcfg-bt-perigo:hover { background: #4d242b; }
+.pmcfg-card select.pmcfg-in { padding: 5px 6px; }
 `;
