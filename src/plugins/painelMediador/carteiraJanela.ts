@@ -457,7 +457,7 @@ function linhaPix(amb: Ambiente, p: Pagamento, aberto = false, recarregar?: () =
 }
 
 /* ================= carteira ================= */
-type Aba = "inicio" | "pix" | "lotes" | "reembolso" | "aparelhos";
+type Aba = "inicio" | "enviar" | "pix" | "lotes" | "reembolso" | "aparelhos";
 /** quanto sai de taxa num envio (os itens de um envio saem pela mesma conta). saldos: [nova, principal], atualizados */
 function taxaDoEnvio(me: any, valores: number[], saldos?: number[]) {
     const cn = me.contaNova;
@@ -472,7 +472,7 @@ function taxaDoEnvio(me: any, valores: number[], saldos?: number[]) {
 }
 const centavos = (c: number) => `${String(Math.round(c * 10) / 10).replace(".", ",")} ${c === 1 ? "centavo" : "centavos"}`;
 
-const ABAS: [Aba, string][] = [["inicio", "Saldo"], ["pix", "Pix"], ["lotes", "Lotes"], ["reembolso", "Reembolsar"], ["aparelhos", "Aparelhos"]];
+const ABAS: [Aba, string][] = [["inicio", "Saldo"], ["enviar", "Enviar"], ["pix", "Pix"], ["lotes", "Lotes"], ["reembolso", "Reembolsar"], ["aparelhos", "Aparelhos"]];
 
 export async function abrirCarteira(amb: Ambiente, op: { aba?: Aba; fila?: Fila | null; jogadores?: Partial<Destino>[]; valorCents?: number; } = {}) {
     const j = janela("pmc-grande");
@@ -567,6 +567,28 @@ export async function abrirCarteira(amb: Ambiente, op: { aba?: Aba; fila?: Fila 
                 };
                 return d;
             }));
+        },
+        async enviar() {
+            // Pix avulso: qualquer chave, qualquer valor (ticket, acerto, prêmio...)
+            const nome = el("input", "pmc-in"), chave = el("input", "pmc-in"), valor = el("input", "pmc-in pmc-curto"), tipo = el("select", "pmc-in pmc-curto");
+            nome.placeholder = "Nome de quem recebe (opcional)"; chave.placeholder = "Chave Pix"; valor.placeholder = "Valor"; valor.inputMode = "decimal";
+            for (const t of ["tipo", "cpf", "celular", "e-mail", "aleatória", "cnpj"]) tipo.append(new Option(t, t === "tipo" ? "" : t));
+            const erro = el("div", "pmc-erro");
+            const revisar = botao("Revisar Pix", "pmc-pri", () => {
+                const c = chave.value.trim(), v = lerCentavos(valor.value);
+                if (!c) { erro.textContent = "Coloque a chave Pix."; return; }
+                if (!v) { erro.textContent = "Coloque o valor, ex: 10,00"; return; }
+                erro.textContent = "";
+                j.fechar();
+                confirmarPix(amb, "PAGAR", null, [{ jogadorNome: nome.value.trim() || "Pix avulso", chave: c, chaveTipo: tipo.value || undefined, valorCents: v }]);
+            });
+            valor.onkeydown = chave.onkeydown = ev => { if (ev.key === "Enter") revisar.click(); };
+            setTimeout(() => chave.focus(), 0);
+            return el("div", "",
+                el("p", "", "Manda um Pix da carteira para qualquer chave. Antes de sair, aparece a confirmação com a taxa."),
+                el("div", "pmc-reemb", nome, valor, chave, tipo),
+                el("div", "pmc-sub", "Se a chave for número (CPF ou celular), escolha o tipo."),
+                erro, revisar);
         },
         async reembolso() {
             const linhas = [0, 1].map(i => {
