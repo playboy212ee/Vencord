@@ -4076,6 +4076,8 @@ async function perguntarIA(message: any): Promise<string> {
         org: GuildStore.getGuild(canal.guild_id)?.name, orgId: canal.guild_id,
         tipo: [modo.linha ?? modo.modo, modo.gelo && `gelo ${modo.gelo}`, canal.name].filter(Boolean).join(", "),
         regras, emojis: emojis.map(e => e.name), situacao: situacaoDoJogador(message), proibidas: iaProibidas(),
+        // quanto custa recriar a sala nesta org (o que você salvou em "Valor da nova sala")
+        salaCents: novaSala[canal.guild_id]?.cents || undefined,
         conversa: msgs.filter(m => m.id !== message.id).slice(-15).map(m => ({
             quem: m.author?.id === eu ? "Mediador" : m.author?.bot ? "Bot" : nomeDe(m.author?.id, canal.guild_id) ?? "Jogador",
             texto: [semDados(textoDoBot(m)).trim().slice(0, 400), !m.author?.bot && temImagem(m) && "[mandou uma imagem]"].filter(Boolean).join(" ")
