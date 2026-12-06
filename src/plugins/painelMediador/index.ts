@@ -3225,11 +3225,23 @@ function emojiDoServidor(guildId: string | undefined, palavras: string[]): strin
 }
 function textoAguarde(n: number, guildId?: string): string {
     const esp = emojiDoServidor(guildId, EMOJI_ESPERA), fim = emojiDoServidor(guildId, EMOJI_FIM);
-    const topo = `${esp ? esp + " " : ""}**Aguarde, jogador!**\n> `, fecho = fim ? " " + fim : "";
-    if (n <= 0) return `${topo}Você é o **próximo** da fila de análises. Já já eu entro na sua!${fecho}`;
-    if (n === 1) return `${topo}Tem **1 análise** na sua frente. Assim que eu terminar ela, entro na sua!${fecho}`;
-    if (n <= 3) return `${topo}Estou com algumas análises agora e tem **${n} na sua frente**. Logo chego na sua!${fecho}`;
-    return `${topo}Neste momento estou **sobrecarregado de análises** e tem **${n} na sua frente**.\n> Fica tranquilo que a sua está na fila, assim que liberar eu entro!${fecho}`;
+    // título curto em negrito + uma frase de conversa + posição em letra miúda; sorteia o jeito de falar para não parecer robô
+    const um = (xs: string[]) => xs[Math.floor(Math.random() * xs.length)];
+    const [titulo, frase] = n <= 0 ? [
+        "Você é o próximo!",
+        um(["Tô fechando uma análise aqui e já entro na sua, só um minutinho", "Termino essa aqui e já pulo pra sua, segura aí", "Já já chego na sua, tô finalizando a de agora"])
+    ] : n === 1 ? [
+        "Só 1 na sua frente",
+        um(["Tô terminando essa e logo entro na sua", "Falta só uma antes da sua, já já chego aí", "Termino essa aqui e a próxima é a sua"])
+    ] : n <= 3 ? [
+        `Tem ${n} na sua frente`,
+        um(["Tô atendendo umas análises agora, mas logo chego na sua", "Tá andando rápido, daqui a pouco é a sua vez", "Vou passando uma por uma, a sua já tá na fila"])
+    ] : [
+        `Fila cheia, ${n} na sua frente`,
+        um(["Tá corrido agora, mas a sua tá guardada aqui. Assim que liberar eu entro, beleza?", "Tô com bastante análise no momento, mas não esqueci de você. Assim que der eu chego",
+            "Agora tá puxado, mas pode ficar tranquilo que a sua tá na fila e eu entro assim que liberar"])
+    ];
+    return `${esp ? esp + " " : ""}**${titulo}**\n${frase}${fim ? " " + fim : ""}\n-# Sua posição na fila de análises: ${n + 1}º`;
 }
 
 function BotaoAguarde({ message }: { message: any; }) {
