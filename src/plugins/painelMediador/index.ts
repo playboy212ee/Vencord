@@ -1410,6 +1410,7 @@ function processarFila(m: any) {
     if (mudou) { salvarFilas(); agendarMarcacao(); }
 }
 
+let confirmarTirarPago = "", confirmarTirarEm = 0;
 function limparFlag(channelId: string, k: string) {
     if (k.startsWith("st-")) return; // análise não apaga clicando
     const f = filas[channelId];
@@ -1426,8 +1427,18 @@ function limparFlag(channelId: string, k: string) {
     if (k === "alerta") f.resp = Date.now();
     if (k === "golpe") f.golpeOculto = true;
     if (k === "timer" && f.timer) f.timer.parado = Date.now();
-    // Pix da carteira é pagamento de verdade: não dá para "desfazer" no clique
-    if (k === "pago") { if (!f.pago?.pix) desfazerPago(channelId); return; }
+    // Pix da carteira é pagamento de verdade: pede o botão direito de novo para tirar (ex: Pix de outra partida do mesmo tópico)
+    if (k === "pago") {
+        if (!f.pago?.pix || confirmarTirarPago === channelId && Date.now() - confirmarTirarEm < 4000) {
+            confirmarTirarPago = "";
+            desfazerPago(channelId);
+            showToast({ text: "PAGO tirado desta fila", variant: "success" });
+        } else {
+            confirmarTirarPago = channelId; confirmarTirarEm = Date.now();
+            showToast({ text: "Esse PAGO veio de um Pix da carteira. Botão direito de novo para tirar só a marca (o Pix não volta)", variant: "critical" });
+        }
+        return;
+    }
     salvarFilas(); agendarMarcacao();
 }
 
