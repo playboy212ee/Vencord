@@ -87,7 +87,7 @@ export async function abrirRelatorio(amb: Ambiente, op: { dia?: string; ir(canal
             tile("Dúvidas de 3+ min", String(r.lentas), el("small", "pmr-meh", `de ${r.duvidas}`)),
             tile("Cobranças de pagamento", String(r.cobrancas)),
             tile("Primeira resposta", tempo(r.primeiraMediana), compara(r.primeiraMediana, md?.primeiraMediana, true, tempo)),
-            tile("Tickets sobre você", String(r.tickets))));
+            tile("Tickets atendidos", String(r.tickets))));
         if (r.melhorar.length) corpo.append(el("section", "", el("h2", "", "O que melhorar", r.melhorar.some(p => p.ia) ? el("span", "pmr-tag", "dicas da IA") : ""),
             ...r.melhorar.map(p => el("div", "pmr-ponto", el("h3", "", p.fato), p.sub && el("p", "", p.sub),
                 p.casos?.length ? el("div", "pmr-casos", ...p.casos.map(c => el("div", "pmr-caso", el("span", "pmr-h", hora(c.t)), el("span", "pmr-q", el("em", "", c.fila), `"${c.txt}"`),
