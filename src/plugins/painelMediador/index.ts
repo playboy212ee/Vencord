@@ -26,6 +26,7 @@ import { checkForUpdates, update } from "@utils/updater";
 import { insertTextIntoChatInputBox, sendMessage } from "@utils/discord";
 import definePlugin, { IconComponent, OptionType, PluginNative } from "@utils/types";
 import { abrirCarteira, type Ambiente, CARTEIRA_CSS, type CobrancaSala, configurarSala, configurarVitoria, confirmarPix, dinheiro, ErroApi, FINAIS, type FilaParaPagar, motivoDoPix, type Pagamento, pagarFilas, pedirJunta, verPix } from "./carteiraJanela";
+import { acharLembrada, guardarLembrada, type Lembrada, palavras } from "./comoAntes";
 import { conferirPrint, type Laudo } from "./prints";
 import { lerModo, type Modo, porEmojis, regraVale, semDados, semMencoes, TIPOS_REGRA, type TipoRegra } from "./regrasIA";
 import { diferencas, lerCobranca, lerRecebido, type Recebido, referencia } from "./recebidos";
@@ -320,6 +321,11 @@ const settings = definePluginSettings({
     botaoIA: {
         type: OptionType.BOOLEAN,
         description: "Mostrar botão 'Responder com IA' nas mensagens dos jogadores (marque os canais de regras: botão direito no canal)",
+        default: true
+    },
+    comoAntes: {
+        type: OptionType.BOOLEAN,
+        description: "Botão 'Como antes': jogador mandou algo parecido com o que você já respondeu nesta org, a IA arruma a sua resposta antiga (você clica para mandar)",
         default: true
     },
     iaEnviaSozinha: {
@@ -1339,6 +1345,7 @@ function processarFila(m: any) {
 
     // você falou no canal: dúvida, RECRIAR e REEMBOLSO atendidos
     if (autor.id === eu) {
+        lembrarResposta(m);
         delete f.duvida;
         delete f.recriar;
         delete f.reembolso;
@@ -3123,7 +3130,25 @@ function extrasDoConfig(canalAtual?: string): SecaoExtra[] {
             }
         ]
     };
-    return [secSirenes, secOrgs, secEmojis, secVigias, secRegras, secEnsinar, secProibidas, ...secLicoes ? [secLicoes] : [], secEtq, secRap];
+    /* respostas guardadas para o "Como antes" */
+    const daOrg = lembradas.filter(l => l.g === gAtual);
+    const secAntes: SecaoExtra = {
+        titulo: "IA: Como antes", ajuda: "Quando você responde um jogador numa fila, o plugin guarda a pergunta e a sua resposta (só neste PC). Se outro jogador mandar algo parecido na mesma org, aparece o botão 💬 Como antes.",
+        linhas: [
+            {
+                nome: `${lembradas.length} resposta(s) guardada(s)${gAtual ? ` · ${daOrg.length} desta org` : ""}`, descricao: "Apagar não muda nada no Discord",
+                campos: [
+                    ...gAtual && daOrg.length ? [{ tipo: "botao", rotulo: "Esquecer as desta org", acao: () => { lembradas = lembradas.filter(l => l.g !== gAtual); achadas.clear(); salvarLembradas(); cfgAberta?.redesenhar(); } } as CampoExtra] : [],
+                    ...lembradas.length ? [{ tipo: "botao", rotulo: "Esquecer todas", acao: () => { lembradas = []; achadas.clear(); salvarLembradas(); cfgAberta?.redesenhar(); } } as CampoExtra] : []
+                ]
+            },
+            ...daOrg.slice(-15).reverse().map(l => ({
+                nome: `"${l.p.slice(0, 50)}"`, descricao: `→ ${l.r.slice(0, 90)}`,
+                campos: [{ tipo: "botao", rotulo: "Esquecer", acao: () => { lembradas = lembradas.filter(x => x !== l); achadas.clear(); salvarLembradas(); cfgAberta?.redesenhar(); } } as CampoExtra]
+            }))
+        ]
+    };
+    return [secSirenes, secOrgs, secEmojis, secVigias, secRegras, secEnsinar, secProibidas, ...secLicoes ? [secLicoes] : [], secAntes, secEtq, secRap];
 }
 
 interface LicaoIA { id: string; org_id: string; pergunta: string; correta: string; explicacao?: string; minha: boolean; quem?: string; }
@@ -4413,6 +4438,71 @@ async function perguntarIA(message: any): Promise<string> {
     return porEmojis(r.texto, emojis);
 }
 
+/* ---------- responder como antes ---------- */
+const ANTES_KEY = "PainelMediador_comoAntes";
+let lembradas: Lembrada[] = [];
+let salvarLembradasT: any = null;
+const salvarLembradas = () => { clearTimeout(salvarLembradasT); salvarLembradasT = setTimeout(() => DataStore.set(ANTES_KEY, lembradas).catch(() => { }), 2000); };
+/** você mandou uma mensagem na fila: guarda "o que o jogador disse -> o que você respondeu" */
+function lembrarResposta(m: any) {
+    if (!settings.store.comoAntes) return;
+    const canal: any = ChannelStore.getChannel(m.channel_id), eu = minhaConta();
+    const resposta = String(m.content ?? "").replace(/<@[!&]?\d+>/g, "").replace(/\s+/g, " ").trim();
+    // comando (.v), chave Pix, só emoji/marcação ou texto enorme não vira resposta
+    if (!canal?.guild_id || resposta.length < 4 || resposta.length > 800 || /^[.!/$]/.test(resposta) || extrairChave(resposta)?.valor || !palavras(resposta).length) return;
+    const ref = m.message_reference?.message_id ?? m.messageReference?.message_id;
+    let alvo: any = ref ? MessageStore.getMessage(m.channel_id, ref) : null;
+    if (!alvo) {
+        // sem "Responder": a última mensagem de jogador nos 3 min antes (e que você ainda não tinha respondido)
+        const msgs: any[] = (MessageStore.getMessages(m.channel_id) as any)?.toArray?.() ?? [], quando = Date.parse(m.timestamp) || Date.now();
+        for (let i = msgs.length - 1; i >= 0; i--) {
+            const x = msgs[i];
+            if (x.id === m.id) continue;
+            const t = Date.parse(x.timestamp) || 0;
+            if (t > quando) continue;
+            if (quando - t > 3 * 60_000 || x.author?.id === eu) break;
+            if (!x.author?.bot) { alvo = x; break; }
+        }
+    }
+    if (!alvo || alvo.author?.bot || alvo.author?.id === eu) return;
+    const pergunta = semMencoes(textoComEncaminhadas(alvo)).replace(/\s+/g, " ").trim(), w = palavras(pergunta);
+    if (pergunta.length < 3 || !w.length) return;
+    lembradas = guardarLembrada(lembradas, { p: pergunta.slice(0, 300), w, r: resposta.slice(0, 800), g: canal.guild_id, em: Date.now() });
+    salvarLembradas();
+}
+/** resposta sua para uma mensagem parecida, nesta org (comparado aqui no PC, sem IA) */
+const achadas = new Map<string, (Lembrada & { nota: number; }) | null>();
+function respostaDeAntes(m: any) {
+    if (!settings.store.comoAntes || !lembradas.length) return null;
+    if (achadas.has(m.id)) return achadas.get(m.id)!;
+    const canal: any = ChannelStore.getChannel(m.channel_id), texto = textoComEncaminhadas(m);
+    const x = canal?.guild_id && texto ? acharLembrada(lembradas, texto, canal.guild_id) : null;
+    achadas.set(m.id, x);
+    if (achadas.size > 500) achadas.delete(achadas.keys().next().value!);
+    return x;
+}
+/** clicou "Como antes": a IA arruma a sua resposta antiga para esta mensagem */
+async function responderComoAntes(message: any) {
+    const antes = respostaDeAntes(message), canal: any = ChannelStore.getChannel(message.channel_id);
+    if (!antes) return;
+    const ped = pedidosIA.get(message.id);
+    if (ped?.estado && ped.estado !== "ok") return;
+    mudarIA(message, { estado: "pensando" });
+    try {
+        const nitro = !!(UserStore.getCurrentUser() as any)?.premiumType;
+        const emojis: any[] = (EmojiStore.getGuildEmoji(canal.guild_id) ?? []).filter((e: any) => e.available !== false && (nitro || !e.animated));
+        const r = await ambiente.api("POST", "/api/ia/como-antes", {
+            pergunta: semDados(textoComEncaminhadas(message)), quem: nomeDe(message.author.id, canal.guild_id),
+            perguntaAntiga: antes.p, respostaAntiga: antes.r, emojis: emojis.map(e => e.name), proibidas: iaProibidas()
+        });
+        const texto = porEmojis(r.texto, emojis);
+        if (settings.store.iaEnviaSozinha) await enviarIA(message, texto); else mudarIA(message, { texto });
+    } catch (e: any) {
+        log("erro no como antes", e);
+        falhaIA(message, { erro: e?.code === "HTTP_401" ? "Conecte a carteira primeiro: botão 💼 na barra de mensagem." : e?.message || "A IA não respondeu. Tente de novo." });
+    }
+}
+
 /** fica fora da tela: você pode ir para outra conversa enquanto a IA responde */
 interface PedidoIA { estado?: "pensando" | "enviando" | "ok"; texto?: string; erro?: string; }
 const pedidosIA = new Map<string, PedidoIA>();
@@ -4665,7 +4755,14 @@ function BotaoIA({ message, solto }: { message: any; solto: boolean; }) {
     const { estado, texto, erro } = pedidosIA.get(message.id) ?? {};
     const bt = (rotulo: string, onClick: () => void) => React.createElement("button", { key: rotulo, className: "pm-vitoria pm-iabt", onClick, disabled: !!estado }, rotulo);
     const aviso = erro && React.createElement("span", { className: "pm-ia-erro" }, erro);
-    if (!texto || estado) return React.createElement("div", { className: solto && !estado && !erro ? "pm-ia-solto" : "pm-ia-linha" },
+    // já respondeu parecido antes: "Como antes" (a sua resposta, arrumada)
+    const antes = !estado && respostaDeAntes(message);
+    const btAntes = antes && React.createElement("button", {
+        key: "antes", className: "pm-vitoria pm-iabt", onClick: () => responderComoAntes(message),
+        title: `Você já respondeu parecido:\n"${antes.p.slice(0, 120)}"\n→ "${antes.r.slice(0, 200)}"\n\nA IA arruma essa resposta para esta mensagem`
+    }, "💬 Como antes");
+    if (!texto || estado) return React.createElement("div", { className: solto && !estado && !erro && !antes ? "pm-ia-solto" : "pm-ia-linha" },
+        btAntes || null,
         bt(estado === "pensando" ? "Pensando..." : estado === "enviando" ? "Enviando..." : estado === "ok" ? "✓ Respondido" : "✨ Responder com IA", () => responderIA(message)), aviso);
     return React.createElement("div", { className: "pm-ia" },
         React.createElement("div", null, Parser.parse(texto, true, { channelId: message.channel_id })),
@@ -5137,6 +5234,7 @@ export default definePlugin({
             vigias = Array.isArray(vg) ? vg : vg ? [vg] : [];
             etqCanal = (await DataStore.get<typeof etqCanal>(ETQ_CANAL_KEY)) ?? {};
             iaEnviadas = (await DataStore.get<typeof iaEnviadas>(IA_ENV_KEY)) ?? {};
+            lembradas = (await DataStore.get<Lembrada[]>(ANTES_KEY)) ?? [];
             lidos = (await DataStore.get<Record<string, number>>(LIDOS_KEY)) ?? {};
             // versões antigas guardavam só o texto (string)
             const salvas = ((await DataStore.get<any[]>(RAPIDAS_KEY)) ?? [])
