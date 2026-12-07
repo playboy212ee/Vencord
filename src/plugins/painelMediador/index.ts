@@ -4871,12 +4871,14 @@ const CSS = `
 .pm-topo { display: flex; justify-content: space-between; align-items: center; font-weight: 700; font-size: 13px; margin-bottom: 6px; cursor: grab; user-select: none; }
 .pm-arrastando, .pm-arrastando * { cursor: grabbing !important; }
 .pm-arrastando { opacity: .85; }
-.pm-topo > span:first-child { color: #c9cdfb; }
+.pm-topo > span:first-child { color: #f4f4f5; }
 .pm-dir { display: flex; align-items: center; gap: 6px; }
 .pm-logbt { font-size: 9px; font-weight: 600; color: #6d6f78; cursor: pointer; }
 .pm-logbt:hover { color: #b5bac1; }
-.pm-cont { background: #5865f2; border-radius: 99px; padding: 0 7px; font-size: 11px; }
-.pm-item { background: #1e1f22; border-left: 3px solid #f0b232; border-radius: 7px; padding: 6px 7px; margin-bottom: 5px; }
+.pm-cont { min-width: 19px; height: 19px; padding: 0 6px; border-radius: 99px; border: 1px solid #ffffff2e; display: inline-grid; place-items: center; font-size: 10.5px; color: #9a9aa3; }
+.pm-item { position: relative; border-radius: 8px; padding: 5px 6px 5px 10px; margin-bottom: 2px; }
+.pm-item::before { content: ""; position: absolute; left: 1px; top: 7px; bottom: 7px; width: 2px; border-radius: 2px; background: var(--u, #f6c453); }
+.pm-item:hover { background: #ffffff0a; }
 .pm-cima { display: flex; align-items: center; gap: 6px; }
 .pm-valor { font-weight: 800; font-size: 14px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .pm-valor:hover { text-decoration: underline; }
@@ -4886,7 +4888,6 @@ const CSS = `
 .pm-vazio { font-size: 12px; color: #80848e; margin-bottom: 6px; }
 .pm-min .pm-lista { display: none; }
 .pm-conectar { display: flex; align-items: center; gap: 8px; font-size: 12px; }
-.pm-ativas { border-color: #5865f288; }
 .pm-at-total { color: #57d98a; font-size: 12px; }
 .pm-at-resumo { display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: 11px; color: #c4c9d0; }
 .pm-at-resumo span::before, .pm-at-fase::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--pm-at); margin-right: 5px; }
@@ -4895,10 +4896,9 @@ const CSS = `
 .pm-at-item:hover { background: #ffffff14; }
 .pm-at-nome { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pm-at-fase { color: #c4c9d0; font-size: 11px; white-space: nowrap; }
-.pm-caixa-ticket { border-color: #d4a72c; }
-.pm-cont-ticket { background: #d4a72c; color: #000; }
-.pm-item-ticket { border-left-color: #d4a72c; }
-.pm-ticket-nome { font-size: 12px; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.pm-caixa-ticket .pm-topo > span:first-child::first-letter { color: #f6c453; }
+.pm-ticket-nome { font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.pm-ticket-nome:hover { text-decoration: none; color: #fff; }
 .pm-motivo { font-size: 10px; color: #949ba4; margin-top: 2px; }
 
 .pm-tag-linha { display: flex !important; align-items: center; min-width: 0; }
