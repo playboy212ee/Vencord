@@ -28,6 +28,7 @@ import definePlugin, { IconComponent, OptionType, PluginNative } from "@utils/ty
 import { abrirCarteira, type Ambiente, CARTEIRA_CSS, type CobrancaSala, configurarSala, configurarVitoria, confirmarPix, dinheiro, ErroApi, FINAIS, type FilaParaPagar, motivoDoPix, type Pagamento, pagarFilas, pedirJunta, verPix } from "./carteiraJanela";
 import { acharLembrada, guardarLembrada, type Lembrada, palavras } from "./comoAntes";
 import { conferirPrint, type Laudo } from "./prints";
+import { abrirRelatorio, fecharRelatorio, RELATORIO_CSS } from "./relatorioJanela";
 import { lerModo, type Modo, porEmojis, regraVale, semDados, semMencoes, TIPOS_REGRA, type TipoRegra } from "./regrasIA";
 import { diferencas, lerCobranca, lerRecebido, type Recebido, referencia } from "./recebidos";
 import { type Pedacos, Sincronia } from "./sincronia";
@@ -43,6 +44,7 @@ const FECHOU_KEY = "PainelMediador_topicoFechou";
 const GOLPE_KEY = "PainelMediador_golpistas";
 const RAPIDAS_KEY = "PainelMediador_respostas";
 const HIST_KEY = "PainelMediador_historico";
+const REL_KEY = "PainelMediador_relatorioVisto";
 const LIDOS_KEY = "PainelMediador_avisosLidos";
 const PIX_KEY = "PainelMediador_pixCarteira";
 const SERVS_KEY = "PainelMediador_servidores";
@@ -326,6 +328,11 @@ const settings = definePluginSettings({
     comoAntes: {
         type: OptionType.BOOLEAN,
         description: "Botão 'Como antes': jogador mandou algo parecido com o que você já respondeu nesta org, a IA arruma a sua resposta antiga (você clica para mandar)",
+        default: true
+    },
+    relatorioDiario: {
+        type: OptionType.BOOLEAN,
+        description: "Relatório do turno: abre sozinho uma vez por dia depois que você para de mediar (também abre com .ia)",
         default: true
     },
     iaEnviaSozinha: {
@@ -1728,6 +1735,31 @@ async function conferirPedidosJunta() {
     }
 }
 let relogioJunta: any = null;
+
+/* ---------- relatório do turno ---------- */
+let relogioRelatorio: any = null;
+function verRelatorio(dia?: string) {
+    abrirRelatorio(ambiente, {
+        dia, abrirLink,
+        ir: canal => {
+            const c: any = ChannelStore.getChannel(canal);
+            if (c) irPara(c.guild_id, canal); else showToast({ text: "Essa fila não está mais aberta no Discord", variant: "info" as any });
+        }
+    }).catch(e => log("erro no relatório", e));
+}
+/** dia do turno (meio-dia a meio-dia, Brasília), igual ao servidor */
+const diaDoTurno = (t: number) => new Date(t - 3 * 3_600_000 - 12 * 3_600_000).toISOString().slice(0, 10);
+/** uma vez por dia: depois que você parou de mediar (3 h sem .v) ou o turno virou, mostra o relatório dele */
+async function conferirRelatorio() {
+    if (!settings.store.relatorioDiario || semLogin) return;
+    const ult = Math.max(0, ...historico.partidas.map(p => p.v));
+    if (!ult) return;
+    const dia = diaDoTurno(ult);
+    if (diaDoTurno(Date.now()) === dia && Date.now() - ult < 3 * 3_600_000) return; // ainda está mediando
+    if ((await DataStore.get<string>(REL_KEY)) === dia) return;
+    await DataStore.set(REL_KEY, dia);
+    verRelatorio(dia);
+}
 
 /** filas marcadas PAGO por um Pix da carteira de outra partida (tópico reaproveitado): tira a marca para a fila voltar a "Pagar" */
 async function limparPagosDeOutraPartida() {
@@ -3545,6 +3577,7 @@ function caixaPainel(linhas: Record<Aba, LinhaPainel[]>): HTMLElement {
             bt("💼 Carteira", "pm-ic pm-txt", abrirMinhaCarteira, "Saldo, depósito, Pix e reembolso"),
             el("span", "pm-esp"),
             bt("📊", "pm-ic", abrirResumo, "Resumo do dia (Ctrl+Alt+R)"),
+            bt("✨", "pm-ic", () => verRelatorio(), "Relatório do turno: tempo de resposta, cobranças e dicas da IA (.ia)"),
             bt("⇉", "pm-ic", () => pagarFilas(ambiente, filasParaPagar()).catch(e => log("erro ao pagar filas", e)), "Pagar várias filas com a carteira"),
             copiar,
             bt("⋯", "pm-ic" + (mais ? " pm-on" : ""), () => { mais = !mais; desenharPainel(); }, "Filas ativas")));
@@ -5269,6 +5302,11 @@ export default definePlugin({
 
     // ".config" no chat: abre a janela de configurar e não manda nada
     onBeforeMessageSend(_channelId: string, msg: any) {
+        // .ia / .relatorio: abre o relatório do turno (não vai nada para o chat)
+        if ([".ia", ".relatorio", ".relatório"].includes(String(msg?.content ?? "").trim().toLowerCase())) {
+            verRelatorio();
+            return { cancel: true };
+        }
         if (String(msg?.content ?? "").trim().toLowerCase() !== ".config") return;
         try { abrirConfigPainel(_channelId); } catch (e) { log("erro ao abrir o .config", e); }
         return { cancel: true };
@@ -5320,7 +5358,7 @@ export default definePlugin({
         } catch (e) { log("erro ao carregar", e); }
 
         estilo = el("style");
-        estilo.textContent = CSS + QR_CSS + CARTEIRA_CSS + CONFIG_CSS;
+        estilo.textContent = CSS + QR_CSS + CARTEIRA_CSS + CONFIG_CSS + RELATORIO_CSS;
         document.head.append(estilo);
         estiloCores = el("style");
         document.head.append(estiloCores);
@@ -5344,6 +5382,8 @@ export default definePlugin({
         relogioProxima = setInterval(seguro("próxima fila", desenharProxima), 3000);
         setTimeout(() => conferirPedidosJunta().catch(() => { }), 20_000);
         relogioJunta = setInterval(() => conferirPedidosJunta().catch(() => { }), 3 * 60_000);
+        setTimeout(() => conferirRelatorio().catch(e => log("erro no relatório", e)), 45_000);
+        relogioRelatorio = setInterval(() => conferirRelatorio().catch(e => log("erro no relatório", e)), 10 * 60_000);
         setTimeout(seguro("pague aqui aberto", conferirPagueAqui), 4000);
         setTimeout(verificarCanais, 5000);
         // PAGO que ficou de outra partida do mesmo tópico (antes da correção): confere e tira
@@ -5378,6 +5418,8 @@ export default definePlugin({
         desligarAtalhos();
         clearInterval(relogioProxima);
         clearInterval(relogioJunta);
+        clearInterval(relogioRelatorio);
+        fecharRelatorio();
         btProxima?.remove(); btProxima = null;
         estiloCores?.remove();
         estiloCores = null;
