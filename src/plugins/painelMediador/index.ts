@@ -49,6 +49,7 @@ const SALAS_KEY = "PainelMediador_salas";
 const REGRAS_KEY = "PainelMediador_regrasIA";
 const SINC_KEY = "PainelMediador_sincronia";
 const POS_KEY = "PainelMediador_posicao";
+const PROX_POS_KEY = "PainelMediador_posProxima";
 const RAPIDAS_PADRAO: { nome?: string; texto: string; }[] = [];
 const SALA_KEY = "PainelMediador_novaSala";
 const RAPIDAS_FIXO_KEY = "PainelMediador_respostasFixas";
@@ -279,6 +280,17 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Sirene quando te tiram de uma fila de mediadores vigiada",
         default: true
+    },
+    botaoProxima: {
+        type: OptionType.BOOLEAN,
+        description: "Botão flutuante 'Próxima fila': cada clique vai para a próxima fila que precisa de resposta (pula as EM JOGO). Dá para arrastar",
+        default: true,
+        onChange: () => desenharProxima()
+    },
+    teclaProxima: {
+        type: OptionType.STRING,
+        description: "Atalho do 'Próxima fila' (ex: Alt+N, F4, Ctrl+Q, Mouse lado 1). Vazio = sem atalho",
+        default: "Alt+N"
     },
     botoesAviso: {
         type: OptionType.BOOLEAN,
@@ -3614,6 +3626,75 @@ function trocarComando(channelId: string, msg: { content: string; }) {
     if (r && (ChannelStore.getChannel(channelId) as any)?.guild_id) msg.content = r.texto;
 }
 
+/* ---------- próxima fila que precisa de resposta ---------- */
+const ehTeclaProxima = (nome: string) => {
+    const t = (settings.store.teclaProxima ?? "").trim().toLowerCase().replace(/\s*\+\s*/g, "+");
+    return !!t && t === nome.toLowerCase();
+};
+/** etiquetas que pedem você agir (responder, pagar, entrar na análise...) */
+const PRECISA = new Set(["alerta", "duvida", "reembolso", "rv", "recriar", "round", "erroPix", "golpe", "st-pendente"]);
+/** filas esperando você, da que espera há mais tempo para a mais nova; as EM JOGO ficam de fora */
+function filasPendentes(): string[] {
+    const ids = new Set([...Object.keys(filas), ...analises.map(a => a.channelId), ...Object.keys(etqCanal)]);
+    const out: { id: string; desde: number; }[] = [];
+    for (const id of ids) {
+        const c: any = ChannelStore.getChannel(id);
+        if (!c || canalFechado(id) || emJogo(id)) continue;
+        const tags = etiquetasDoCanal(id);
+        if (tags.some(t => t.k === "st-jogo")) continue;
+        const precisa = tags.some(t => PRECISA.has(t.k) || t.k === "timer" && t.cls.includes("pm-tag-pagar") || t.k === "dev" && t.cls.includes("pm-tag-reembolso"));
+        if (!precisa) continue;
+        const f = filas[id], a = analises.find(x => x.channelId === id);
+        const vezes = [f?.duvida, f?.reembolso, f?.rv, f?.recriar, f?.round, f?.timer && !f.timer.parado && !f.pago ? fimDoPrazo(f) : 0, a && (a.status ?? "pendente") === "pendente" ? a.pedidaEm : 0]
+            .filter((t): t is number => !!t);
+        out.push({ id, desde: vezes.length ? Math.min(...vezes) : f?.ultima ?? Date.now() });
+    }
+    return out.sort((a, b) => a.desde - b.desde).map(x => x.id);
+}
+function proximaFila() {
+    const l = filasPendentes();
+    if (!l.length) { showToast({ text: "Nenhuma fila esperando resposta", variant: "success" }); return; }
+    const aberto = SelectedChannelStore.getChannelId(), i = l.indexOf(aberto ?? "");
+    // está numa que ainda espera: vai para a seguinte; senão, a que espera há mais tempo
+    const id = l[i >= 0 ? (i + 1) % l.length : 0];
+    if (id === aberto) { showToast({ text: "Só esta fila está esperando resposta", variant: "success" }); return; }
+    const c: any = ChannelStore.getChannel(id);
+    irPara(c?.guild_id, id);
+    setTimeout(desenharProxima, 300);
+}
+let btProxima: HTMLButtonElement | null = null, relogioProxima: any = null;
+function desenharProxima() {
+    if (!settings.store.botaoProxima) { btProxima?.remove(); btProxima = null; return; }
+    if (!btProxima) {
+        const b = btProxima = el("button", "pm-proxima") as HTMLButtonElement;
+        DataStore.get(PROX_POS_KEY).then((p: any) => { if (p && btProxima) { btProxima.style.left = `${Math.min(p.x, innerWidth - 60)}px`; btProxima.style.top = `${Math.min(p.y, innerHeight - 30)}px`; btProxima.style.right = btProxima.style.bottom = "auto"; } }).catch(() => { });
+        let arrastado = false;
+        b.addEventListener("mousedown", ev => {
+            if (ev.button !== 0) return;
+            const caixa = b.getBoundingClientRect(), dx = ev.clientX - caixa.left, dy = ev.clientY - caixa.top, x0 = ev.clientX, y0 = ev.clientY;
+            arrastado = false;
+            const mover = (e: MouseEvent) => {
+                if (!arrastado && Math.abs(e.clientX - x0) + Math.abs(e.clientY - y0) < 5) return;
+                arrastado = true;
+                b.style.left = `${Math.min(Math.max(0, e.clientX - dx), innerWidth - b.offsetWidth)}px`;
+                b.style.top = `${Math.min(Math.max(0, e.clientY - dy), innerHeight - b.offsetHeight)}px`;
+                b.style.right = b.style.bottom = "auto";
+            };
+            const soltar = () => {
+                document.removeEventListener("mousemove", mover); document.removeEventListener("mouseup", soltar);
+                if (arrastado) { const r = b.getBoundingClientRect(); DataStore.set(PROX_POS_KEY, { x: r.left, y: r.top }).catch(() => { }); }
+            };
+            document.addEventListener("mousemove", mover); document.addEventListener("mouseup", soltar);
+        });
+        b.addEventListener("click", () => { if (!arrastado) proximaFila(); });
+        document.body.append(b);
+    }
+    const n = filasPendentes().length, tecla = (settings.store.teclaProxima ?? "").trim();
+    btProxima.textContent = n ? `⏭ Próxima fila · ${n}` : "✓ Nada pendente";
+    btProxima.classList.toggle("pm-proxima-zero", !n);
+    btProxima.title = `${n ? `${n} fila(s) esperando resposta (pula as EM JOGO)` : "Nenhuma fila esperando resposta"}${tecla ? ` · atalho: ${tecla}` : ""} · arraste para mudar de lugar`;
+}
+
 /* ---------- atalho de teclado / mouse: F1, F2, Ctrl+1, botões do lado do mouse ---------- */
 const MOUSE_NOME: Record<number, string> = { 1: "Mouse do meio", 3: "Mouse lado 1", 4: "Mouse lado 2" };
 /** nome do atalho; "" = tecla que não serve (letra sozinha atrapalharia digitar) */
@@ -3636,6 +3717,13 @@ const gravandoTecla = () => !!(document.activeElement as HTMLElement)?.classList
 function usarAtalho(nome: string, ev: Event) {
     // gravando um atalho no formulário: a tecla é para o campo
     if (!nome || gravandoTecla()) return;
+    if (ehTeclaProxima(nome)) {
+        ev.preventDefault(); ev.stopPropagation();
+        if (Date.now() - ultimaTecla < 400) return;
+        ultimaTecla = Date.now();
+        proximaFila();
+        return;
+    }
     const r = respostas.find(x => x.tecla === nome);
     if (!r) return;
     log(`atalho ${nome}: ${rotuloResposta(r).slice(0, 30)}`);
@@ -3647,7 +3735,7 @@ function usarAtalho(nome: string, ev: Event) {
 const teclaGlobal = (ev: KeyboardEvent) => { if (!ev.repeat) usarAtalho(nomeDaTecla(ev), ev); };
 const mouseGlobal = (ev: MouseEvent) => { if (ev.button !== 0 && ev.button !== 2) usarAtalho(MOUSE_NOME[ev.button] ?? "", ev); };
 // botão do lado do mouse também faz "voltar/avançar" ao soltar: segura quando ele é um atalho
-const mouseSolta = (ev: MouseEvent) => { const n = MOUSE_NOME[ev.button]; if (n && !gravandoTecla() && respostas.some(x => x.tecla === n)) { ev.preventDefault(); ev.stopPropagation(); } };
+const mouseSolta = (ev: MouseEvent) => { const n = MOUSE_NOME[ev.button]; if (n && !gravandoTecla() && (respostas.some(x => x.tecla === n) || ehTeclaProxima(n))) { ev.preventDefault(); ev.stopPropagation(); } };
 function ligarAtalhos() {
     window.addEventListener("keydown", teclaGlobal, true);
     window.addEventListener("mousedown", mouseGlobal, true);
@@ -4862,6 +4950,10 @@ const CSS = `
 .pm-qr-pagobt:disabled { color: #949ba4; border-color: #3f4147; cursor: default; }
 .pm-qr-japago { background: #f23f4322; border: 1px solid #f23f43; color: #ff8a8c; border-radius: 10px; padding: 7px 9px;
   font-size: 11px; font-weight: 700; margin-bottom: 10px; }
+.pm-proxima { position: fixed; right: 24px; bottom: 84px; z-index: 9998; font: 700 12.5px var(--font-primary, sans-serif); color: #fff; cursor: pointer;
+  background: #5865f2; border: 0; border-radius: 999px; padding: 8px 14px; box-shadow: 0 4px 14px #0006; user-select: none; }
+.pm-proxima:hover { filter: brightness(1.12); }
+.pm-proxima.pm-proxima-zero { background: #2b2d31; color: #9aa0a8; }
 @keyframes pm-fade { from { opacity: 0; } }
 @keyframes pm-sobe { from { opacity: 0; transform: translateY(8px) scale(.97); } }
 `;
@@ -5050,6 +5142,8 @@ export default definePlugin({
         verificador = setInterval(verificarCanais, 60_000);
         pagueAqui = setInterval(seguro("pague aqui aberto", conferirPagueAqui), 15_000);
         ligarAtalhos();
+        desenharProxima();
+        relogioProxima = setInterval(seguro("próxima fila", desenharProxima), 3000);
         setTimeout(seguro("pague aqui aberto", conferirPagueAqui), 4000);
         setTimeout(verificarCanais, 5000);
         // PAGO que ficou de outra partida do mesmo tópico (antes da correção): confere e tira
@@ -5082,6 +5176,8 @@ export default definePlugin({
         document.removeEventListener("keydown", atalhoResumo);
         desligarComandos();
         desligarAtalhos();
+        clearInterval(relogioProxima);
+        btProxima?.remove(); btProxima = null;
         estiloCores?.remove();
         estiloCores = null;
         if (conferidorPix) clearInterval(conferidorPix);
