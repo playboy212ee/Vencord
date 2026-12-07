@@ -11,8 +11,8 @@ interface Caso { t: number; fila: string; canal: string; txt: string; espera: nu
 interface Ponto { k: string; fato: string; sub?: string; dica: string; ia?: boolean; casos?: Caso[]; abrev?: { de: string; para: string; q: number; }[]; }
 export interface Relatorio {
     dia: string; hoje: string; dias: string[]; filas: number; ini: number | null; fim: number | null;
-    duvidas: number; respostaMediana: number | null; lentas: number; primeiraMediana: number | null; cobrancas: number; tickets: number;
-    media: { dias: number; filas: number | null; respostaMediana: number | null; primeiraMediana: number | null; } | null;
+    duvidas: number; respostaMediana: number | null; lentas: number; mensagens: number; cobrancas: number; tickets: number;
+    media: { dias: number; filas: number | null; respostaMediana: number | null; } | null;
     melhorar: Ponto[]; bom: string[];
 }
 
@@ -86,7 +86,7 @@ export async function abrirRelatorio(amb: Ambiente, op: { dia?: string; ir(canal
             tile("Resposta a dúvida", tempo(r.respostaMediana), compara(r.respostaMediana, md?.respostaMediana, true, tempo)),
             tile("Dúvidas de 3+ min", String(r.lentas), el("small", "pmr-meh", `de ${r.duvidas}`)),
             tile("Cobranças de pagamento", String(r.cobrancas)),
-            tile("Primeira resposta", tempo(r.primeiraMediana), compara(r.primeiraMediana, md?.primeiraMediana, true, tempo)),
+            tile("Mensagens suas", String(r.mensagens)),
             tile("Tickets atendidos", String(r.tickets))));
         if (r.melhorar.length) corpo.append(el("section", "", el("h2", "", "O que melhorar", r.melhorar.some(p => p.ia) ? el("span", "pmr-tag", "dicas da IA") : ""),
             ...r.melhorar.map(p => el("div", "pmr-ponto", el("h3", "", p.fato), p.sub && el("p", "", p.sub),
