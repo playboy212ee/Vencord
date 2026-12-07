@@ -7,7 +7,8 @@ import type { Ambiente } from "./carteiraJanela";
 
 export const SITE_RELATORIO = "https://carteiramediador.shardweb.app/site#relatorio";
 
-interface Caso { t: number; fila: string; canal: string; txt: string; espera: number; semResposta?: boolean; }
+interface MsgCaso { t: number; nome: string; eu: boolean; bot: boolean; txt: string; }
+interface Caso { t: number; fila: string; canal: string; txt: string; espera?: number; semResposta?: boolean; rotulo?: string; ctx?: (MsgCaso | null)[]; }
 interface Ponto { k: string; fato: string; sub?: string; dica: string; ia?: boolean; casos?: Caso[]; abrev?: { de: string; para: string; q: number; }[]; }
 export interface Relatorio {
     dia: string; hoje: string; dias: string[]; filas: number; ini: number | null; fim: number | null;
@@ -90,8 +91,15 @@ export async function abrirRelatorio(amb: Ambiente, op: { dia?: string; ir(canal
             tile("Tickets atendidos", String(r.tickets))));
         if (r.melhorar.length) corpo.append(el("section", "", el("h2", "", "O que melhorar", r.melhorar.some(p => p.ia) ? el("span", "pmr-tag", "dicas da IA") : ""),
             ...r.melhorar.map(p => el("div", "pmr-ponto", el("h3", "", p.fato), p.sub && el("p", "", p.sub),
-                p.casos?.length ? el("div", "pmr-casos", ...p.casos.map(c => el("div", "pmr-caso", el("span", "pmr-h", hora(c.t)), el("span", "pmr-q", el("em", "", c.fila), `"${c.txt}"`),
-                    el("span", "pmr-t", c.semResposta ? "sem resposta" : tempo(c.espera)), bt("Ir", () => { fecharRelatorio(); op.ir(c.canal); })))) : "",
+                p.casos?.length ? el("div", "pmr-casos", ...p.casos.map(c => {
+                    // clica na linha: mostra o pedaço da conversa ali mesmo
+                    const trecho = el("div", "pmr-trecho", ...(c.ctx ?? []).map(m => m ? el("div", "pmr-m" + (m.eu ? " eu" : "") + (m.t === c.t ? " alvo" : ""), el("span", "pmr-h", hora(m.t)), el("b", "", m.eu ? "Você" : m.nome || "?"), el("span", "", m.txt || "(imagem ou cartão)")) : el("div", "pmr-m pmr-h", "…")));
+                    trecho.hidden = true;
+                    const linha = el("div", "pmr-caso", el("span", "pmr-h", hora(c.t)), el("span", "pmr-q", el("em", "", c.fila), `"${c.txt}"`),
+                        el("span", "pmr-t", c.rotulo ?? (c.semResposta ? "sem resposta" : tempo(c.espera ?? null))), bt("Ir", () => { fecharRelatorio(); op.ir(c.canal); }));
+                    linha.onclick = e => { if ((e.target as HTMLElement).closest("button")) return; trecho.hidden = !trecho.hidden; linha.classList.toggle("aberto", !trecho.hidden); };
+                    return el("div", "", linha, trecho);
+                })) : "",
                 p.abrev?.length ? el("div", "pmr-chips", ...p.abrev.map(a => el("span", "", el("s", "", a.de), " → ", el("b", "", a.para)))) : "",
                 el("div", "pmr-dica", "💡 " + p.dica)))));
         if (r.bom.length) corpo.append(el("section", "", el("h2", "", "O que está bom"), el("div", "pmr-bons", ...r.bom.map(t => el("div", "", t)))));
@@ -133,7 +141,14 @@ export const RELATORIO_CSS = `
 .pmr-ponto p { margin: 0; color: #c9c9cf; }
 .pmr-casos { display: grid; gap: 2px; }
 .pmr-caso { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 10px; align-items: center; padding: 4px 6px; border-radius: 8px; font-size: 12.5px; }
-.pmr-caso:hover { background: #ffffff0a; }
+.pmr-caso:hover, .pmr-caso.aberto { background: #ffffff0a; }
+.pmr-caso { cursor: pointer; }
+.pmr-trecho { display: grid; gap: 2px; margin: 2px 0 8px 14px; padding: 6px 8px; border-left: 2px solid #f6c45355; font-size: 12px; }
+.pmr-trecho[hidden] { display: none; }
+.pmr-m { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 6px; align-items: baseline; color: #dbdee1; }
+.pmr-m span:last-child { overflow-wrap: anywhere; }
+.pmr-m.eu b { color: #f6c453; }
+.pmr-m.alvo { background: #f6c45322; border-radius: 5px; }
 .pmr-h { color: #6b6b75; font-variant-numeric: tabular-nums; }
 .pmr-q { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #d4d4d8; }
 .pmr-q em { font-style: normal; color: #9a9aa3; margin-right: 6px; }
