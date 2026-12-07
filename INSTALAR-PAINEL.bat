@@ -79,10 +79,9 @@ cd /d "%PASTA%" || goto erro
 rem guarda a key (so neste PC) para o atualizador usar depois
 > "%PASTA%\.painel-key" echo %KEY%
 attrib +h "%PASTA%\.painel-key" >nul 2>nul
-rem o build precisa de um repo git para a versao; cria um local (sem servidor)
-git init -q >nul 2>nul
-git add -A >nul 2>nul
-git -c user.name=painel -c user.email=painel@local commit -qm painel >nul 2>nul
+rem o build usa estas variaveis no lugar do git (versao e repositorio)
+set "VENCORD_HASH=painel"
+set "VENCORD_REMOTE=playboy212ee/painel-mediador-plugin"
 
 rem ---------- 3. Dependencias ----------
 echo.

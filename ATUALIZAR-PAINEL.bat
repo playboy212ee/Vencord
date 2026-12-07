@@ -35,9 +35,8 @@ rem substitui os arquivos do painel (mantem node_modules e a key)
 tar -xzf "%TGZ%" -C "%PASTA%" || goto erro
 del /q "%TGZ%" >nul 2>nul
 cd /d "%PASTA%" || goto erro
-git init -q >nul 2>nul
-git add -A >nul 2>nul
-git -c user.name=painel -c user.email=painel@local commit -qm painel >nul 2>nul
+set "VENCORD_HASH=painel"
+set "VENCORD_REMOTE=playboy212ee/painel-mediador-plugin"
 
 echo  [2/4] Preparando...
 call npx.cmd -y pnpm install --frozen-lockfile || goto erro
