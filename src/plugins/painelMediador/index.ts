@@ -2837,7 +2837,10 @@ function textoPara(bg: string) {
 function aplicarCores() {
     if (!estiloCores) return;
     const s = settings.store;
+    // cor padrão: fica a do visual novo; só a cor que você trocou entra por cima
+    const mudou = (c: string | undefined, p: string) => corValida(c, p).toLowerCase() !== p.toLowerCase();
     const fundo = (cls: string, c: string | undefined, p: string) => {
+        if (!mudou(c, p)) return "";
         const cor = corValida(c, p);
         return `.pm-tag.${cls} { --e: ${cor}; --t: ${textoPara(cor)}; }`;
     };
@@ -2853,8 +2856,8 @@ function aplicarCores() {
         fundo("pm-tag-recriar", s.corRecriar, "#e67e22"),
         fundo("pm-tag-round", s.corRound, "#9b59b6"),
         fundo("pm-tag-alerta", s.corAlerta, "#f23f43"),
-        `.pm-tag.pm-tag-timer { --e: ${timer}; }`,
-        `.pm-tag.pm-tag-golpe { --e: ${alerta}; --t: ${textoPara(alerta)}; }`,
+        mudou(s.corTimer, "#f0b232") ? `.pm-tag.pm-tag-timer { --e: ${timer}; }` : "",
+        mudou(s.corAlerta, "#f23f43") ? `.pm-tag.pm-tag-golpe { --e: ${alerta}; --t: ${textoPara(alerta)}; }` : "",
         cssDoTema(s.temaCor)
     ].join("\n");
 }
@@ -4829,6 +4832,27 @@ function PrintConferido({ message }: { message: any; }) {
     return React.createElement("span", { className: `pm-print pm-print-${laudo.tipo}`, title: dica }, txt);
 }
 
+const ICONE_TAG: Record<string, string> = {
+    pendente: "<circle cx='11' cy='11' r='6.5'/><path d='M16 16l4.5 4.5'/>",
+    timer: "<circle cx='12' cy='12' r='8.5'/><path d='M12 7.5V12l3 2'/>",
+    pagar: "<path d='M12 3v18M16.5 7.5c0-1.9-2-3-4.5-3s-4.5 1.2-4.5 3.2c0 4.6 9 2.4 9 7 0 2-2 3.3-4.5 3.3s-4.5-1.2-4.5-3.2'/>",
+    jogo: "<path d='M8 5.5v13l10-6.5z'/>",
+    pix: "<path d='M12 3l9 9-9 9-9-9z'/>",
+    duvida: "<circle cx='12' cy='12' r='9'/><path d='M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.7M12 17h.01'/>",
+    reembolso: "<path d='M9 14l-5-5 5-5'/><path d='M4 9h10a6 6 0 0 1 0 12h-3'/>",
+    rv: "<path d='M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5'/>",
+    recriar: "<path d='M12 5v14M5 12h14'/>",
+    round: "<path d='M5 21V4M5 4h11l-2 4 2 4H5'/>",
+    ss: "<path d='M18 6L6 18M6 6l12 12'/>",
+    vencedor: "<path d='M8 4h8v5a4 4 0 0 1-8 0zM8 6H5a3 3 0 0 0 3 4M16 6h3a3 3 0 0 1-3 4M12 13v4M9 20h6'/>",
+    wo: "<circle cx='10' cy='8' r='3.5'/><path d='M4 20a6 6 0 0 1 12 0M17 8l4 4M21 8l-4 4'/>",
+    troco: "<circle cx='9' cy='9' r='5.5'/><path d='M14.5 9.6a5.5 5.5 0 1 1-4.9 4.9'/>",
+    pagando: "<path d='M5 12h13M13 6l6 6-6 6'/>",
+};
+/** ícone de cada etiqueta (desenho de linha, pinta com a cor do texto) */
+const cssIconesTag = () => Object.entries(ICONE_TAG).map(([k, p]) =>
+    `.pm-tag-${k} { --ic: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'>${p}</svg>"); }`).join("\n");
+
 /* ================= CSS ================= */
 const CSS = `
 #pm-raiz { position: fixed; top: 80px; right: 20px; z-index: 9999; width: 272px; display: flex; flex-direction: column; gap: 8px; font-family: var(--font-primary, sans-serif); }
@@ -4902,18 +4926,25 @@ const CSS = `
 .pm-motivo { font-size: 10px; color: #949ba4; margin-top: 2px; }
 
 .pm-tag-linha { display: flex !important; align-items: center; min-width: 0; }
-.pm-tags { display: inline-flex; gap: 3px; margin-left: 6px; flex-shrink: 0; align-self: center; }
-.pm-tag { --e: #f0b232; background: color-mix(in srgb, var(--e) 26%, #15131b); color: color-mix(in srgb, var(--e) 40%, #fff); border: 1px solid color-mix(in srgb, var(--e) 80%, #15131b);
-  border-radius: 6px; padding: 0 6px; font-size: 9.5px; font-weight: 700; line-height: 15px; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; }
+.pm-tags { display: inline-flex; gap: 4px; margin-left: 6px; flex-shrink: 0; align-self: center; }
+.pm-tag { --e: #f0b232; display: inline-flex; align-items: center; gap: 4px; height: 18px; padding: 0 7px; border-radius: 7px;
+  background: color-mix(in srgb, var(--e) 13%, #0f0f13); color: color-mix(in srgb, var(--e) 62%, #fff); border: 1px solid color-mix(in srgb, var(--e) 55%, transparent);
+  font-size: 10px; font-weight: 800; letter-spacing: .04em; line-height: 1; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; }
+/* ícone na frente (só nas que têm desenho) */
+.pm-tag::before { content: none; }
+.pm-tag-pendente::before, .pm-tag-timer::before, .pm-tag-pagar::before, .pm-tag-jogo::before, .pm-tag-pix::before, .pm-tag-duvida::before, .pm-tag-reembolso::before, .pm-tag-rv::before,
+.pm-tag-recriar::before, .pm-tag-round::before, .pm-tag-ss::before, .pm-tag-vencedor::before, .pm-tag-wo::before, .pm-tag-troco::before, .pm-tag-pagando::before {
+  content: ""; width: 10px; height: 10px; flex: none; background: currentColor; -webkit-mask: var(--ic) center / contain no-repeat; mask: var(--ic) center / contain no-repeat; }
+${cssIconesTag()}
 .pm-tag-pendente, .pm-tag-ss, .pm-tag-vencedor, .pm-tag-wo, .pm-tag-jogo, .pm-tag-tela, .pm-tag-aqui { cursor: default; }
-.pm-tag-ss { --e: #f23f43; } .pm-tag-vencedor { --e: #23a55a; } .pm-tag-wo { --e: #7d8bff; } .pm-tag-jogo { --e: #4b93d1; } .pm-tag-tela { --e: #ffd60a; }
-.pm-tag-troco { --e: #14c8c0; } .pm-tag-pix { --e: #00a8fc; } .pm-tag-duvida { --e: #5865f2; } .pm-tag-reembolso { --e: #d9474a; } .pm-tag-rv { --e: #3ba55c; } .pm-tag-recriar { --e: #e67e22; } .pm-tag-round { --e: #9b59b6; }
-.pm-tag-pago { --e: #7b7f89; } .pm-tag-pagando { --e: #8b5cf6; animation: pm-pisca 1.2s infinite; }
+.pm-tag-pendente { --e: #4fb3ff; } .pm-tag-ss { --e: #ff5c61; } .pm-tag-vencedor { --e: #3ddc84; } .pm-tag-wo { --e: #8b97ff; } .pm-tag-jogo { --e: #4fb3ff; } .pm-tag-tela { --e: #ffd60a; }
+.pm-tag-troco { --e: #2ee6d6; } .pm-tag-pix { --e: #33c3ff; } .pm-tag-duvida { --e: #8b8fff; } .pm-tag-reembolso { --e: #ff6b6b; } .pm-tag-rv { --e: #3ddc84; } .pm-tag-recriar { --e: #ff9f43; } .pm-tag-round { --e: #c084fc; }
+.pm-tag-pago { --e: #9ca3af; } .pm-tag-pagando { --e: #a78bfa; animation: pm-pisca 1.2s infinite; }
 /* prazo: a linha embaixo vai acabando junto com o tempo */
-.pm-tag-timer { background: linear-gradient(var(--e), var(--e)) 0 100% / var(--p, 100%) 2px no-repeat, color-mix(in srgb, var(--e) 20%, #15131b); }
-/* o que precisa de você agora é cheio e aceso */
-.pm-tag-pagar { --e: #23a55a; --t: #fff; } .pm-tag-golpe { --e: #f23f43; --t: #fff; } .pm-tag-alerta { --e: #f23f43; --t: #fff; } .pm-tag-aqui { --e: #fff; --t: #15131b; }
-.pm-tag-pagar, .pm-tag-golpe, .pm-tag-alerta, .pm-tag-aqui { background: var(--e); color: var(--t); border-color: var(--e); box-shadow: 0 0 8px color-mix(in srgb, var(--e) 55%, transparent); }
+.pm-tag-timer { --e: #f6c453; background: linear-gradient(var(--e), var(--e)) 0 100% / var(--p, 100%) 2px no-repeat, color-mix(in srgb, var(--e) 13%, #0f0f13); }
+/* o que precisa de você agora é cheio */
+.pm-tag-pagar { --e: #3ddc84; --t: #04210f; } .pm-tag-golpe { --e: #ff4d52; --t: #fff; } .pm-tag-alerta { --e: #ff4d52; --t: #fff; } .pm-tag-aqui { --e: #fff; --t: #0f0f13; }
+.pm-tag-pagar, .pm-tag-golpe, .pm-tag-alerta, .pm-tag-aqui { background: var(--e); color: var(--t); border-color: var(--e); box-shadow: 0 0 10px color-mix(in srgb, var(--e) 35%, transparent); }
 .pm-tag-alerta { padding: 0 6px; animation: pm-pisca 1s infinite; }
 @keyframes pm-pisca { 50% { opacity: .55; } }
 
