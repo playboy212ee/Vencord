@@ -283,7 +283,7 @@ const settings = definePluginSettings({
     },
     botaoProxima: {
         type: OptionType.BOOLEAN,
-        description: "Botão flutuante 'Próxima fila': cada clique vai para a próxima fila que precisa de resposta (pula as EM JOGO). Dá para arrastar",
+        description: "Botão flutuante 'Próxima fila': cada clique vai para a próxima fila que precisa de resposta ou de fechar (PAGO, REEMBOLSADO); pula as EM JOGO. Dá para arrastar",
         default: true,
         onChange: () => desenharProxima()
     },
@@ -3642,10 +3642,12 @@ function filasPendentes(): string[] {
         if (!c || canalFechado(id) || emJogo(id)) continue;
         const tags = etiquetasDoCanal(id);
         if (tags.some(t => t.k === "st-jogo")) continue;
-        const precisa = tags.some(t => PRECISA.has(t.k) || t.k === "timer" && t.cls.includes("pm-tag-pagar") || t.k === "dev" && t.cls.includes("pm-tag-reembolso"));
+        const precisa = tags.some(t => PRECISA.has(t.k) || t.k === "timer" && t.cls.includes("pm-tag-pagar") || t.k === "dev" && t.cls.includes("pm-tag-reembolso")
+            // PAGO ✓ e REEMBOLSADO ✓: falta fechar a fila
+            || (t.k === "pago" || t.k === "dev") && !t.cls.includes("pm-tag-pagando"));
         if (!precisa) continue;
         const f = filas[id], a = analises.find(x => x.channelId === id);
-        const vezes = [f?.duvida, f?.reembolso, f?.rv, f?.recriar, f?.round, f?.timer && !f.timer.parado && !f.pago ? fimDoPrazo(f) : 0, a && (a.status ?? "pendente") === "pendente" ? a.pedidaEm : 0]
+        const vezes = [f?.duvida, f?.reembolso, f?.rv, f?.recriar, f?.round, f?.timer && !f.timer.parado && !f.pago ? fimDoPrazo(f) : 0, a && (a.status ?? "pendente") === "pendente" ? a.pedidaEm : 0, f?.pago && !f.pago.saindo ? f.pago.em : 0]
             .filter((t): t is number => !!t);
         out.push({ id, desde: vezes.length ? Math.min(...vezes) : f?.ultima ?? Date.now() });
     }
