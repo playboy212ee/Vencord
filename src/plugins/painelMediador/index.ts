@@ -5179,6 +5179,91 @@ ${cssIconesTag()}
 `;
 
 /* ================= plugin ================= */
+/* ================= key de acesso ================= */
+// Sem key válida (1, 7 ou 30 dias) o painel não liga: só aparece a caixa para colar a key.
+// A carteira continua abrindo (botão na caixa) para nenhum Pix ficar preso.
+const LIC_KEY = "PainelMediador_licenca";
+let liberado = false, painelLigado = false, relogioLicenca: any = null, caixaKey: HTMLElement | null = null, estiloKey: HTMLStyleElement | null = null;
+let pluginAqui: any = null, conferindoKey = false, avisouVence = false;
+interface Licenca { valida: boolean; livre: boolean; ate: string | null; }
+/** só roda com a key válida */
+const soComKey = <T extends Record<string, (...a: any[]) => any>>(o: T): T =>
+    Object.fromEntries(Object.entries(o).map(([k, f]) => [k, (...a: any[]) => liberado ? f(...a) : undefined])) as T;
+
+const KEY_CSS = `
+#pm-key { position: fixed; right: 18px; bottom: 18px; z-index: 1000; width: 300px; padding: 16px; border-radius: 14px; background: #111214; border: 1px solid #ffffff1f; box-shadow: 0 12px 40px #0008; color: #dbdee1; font: 13px/1.4 var(--font-primary, sans-serif); display: grid; gap: 10px; }
+#pm-key b { font-size: 14px; color: #fff; }
+#pm-key p { margin: 0; color: #b5bac1; }
+#pm-key input { box-sizing: border-box; width: 100%; padding: 10px 12px; border-radius: 9px; border: 1px solid #ffffff26; background: #0b0b0d; color: #fff; font: 600 14px ui-monospace, Consolas, monospace; letter-spacing: .06em; text-transform: uppercase; text-align: center; }
+#pm-key input:focus { outline: 2px solid #f6c453; outline-offset: 1px; }
+#pm-key .pmk-bts { display: flex; gap: 8px; }
+#pm-key button { flex: 1; padding: 8px 10px; border-radius: 9px; border: 1px solid #ffffff26; background: transparent; color: #dbdee1; font-weight: 700; cursor: pointer; }
+#pm-key button.pmk-pri { background: #f6c453; border-color: #f6c453; color: #1a1300; }
+#pm-key button:disabled { opacity: .6; cursor: default; }
+#pm-key .pmk-erro { color: #ff7a7e; }
+#pm-key .pmk-x { position: absolute; top: 8px; right: 10px; flex: none; width: auto; padding: 2px 6px; border: 0; color: #80848e; }
+`;
+
+function mostrarCaixaKey(texto: string, logado: boolean) {
+    caixaKey?.remove();
+    const campo = el("input") as HTMLInputElement, erro = el("p", "pmk-erro"), liberar = el("button", "pmk-pri", logado ? "Liberar" : "Entrar na carteira") as HTMLButtonElement;
+    const carteira = el("button", "", "💼 Carteira"), fechar = el("button", "pmk-x", "✕");
+    campo.placeholder = "PM-XXXX-XXXX-XXXX"; campo.spellcheck = false; campo.autocomplete = "off";
+    erro.hidden = true;
+    const ir = async () => {
+        if (!logado) { abrirCarteira(ambiente).catch(e => log("erro na carteira", e)); return; }
+        liberar.disabled = true; erro.hidden = true;
+        try {
+            await ambiente.api("POST", "/api/key", { key: campo.value });
+            showToast({ text: "Key ativada. Painel liberado!", variant: "success" });
+            await conferirLicenca();
+        } catch (e: any) { erro.textContent = e?.message ?? "Não deu certo. Tente de novo."; erro.hidden = false; }
+        liberar.disabled = false;
+    };
+    liberar.onclick = ir;
+    campo.onkeydown = e => { e.stopPropagation(); if (e.key === "Enter") ir(); };
+    carteira.onclick = () => abrirCarteira(ambiente).catch(e => log("erro na carteira", e));
+    fechar.onclick = () => { caixaKey?.remove(); caixaKey = null; };
+    fechar.title = "Esconder (volta quando abrir o Discord de novo)";
+    caixaKey = el("div", "", fechar, el("b", "", "🔑 Painel do Mediador"), el("p", "", texto), logado ? campo : "", erro, el("div", "pmk-bts", carteira, liberar));
+    caixaKey.id = "pm-key";
+    document.body.append(caixaKey);
+}
+
+/** pergunta para o servidor se a key vale; liga ou desliga o painel */
+async function conferirLicenca() {
+    if (conferindoKey) return;
+    conferindoKey = true;
+    try {
+        let st: Licenca | null = null, logado = true, texto = "";
+        try {
+            logado = await ambiente.ligada();
+            if (logado) st = await ambiente.api("GET", "/api/licenca");
+            else texto = "Entre na carteira e cole sua key (1, 7 ou 30 dias) para usar o painel.";
+        } catch (e: any) {
+            // servidor ainda sem a key (versão antiga rodando): não trava ninguém
+            if (e?.code === "ROTA") st = { valida: true, livre: true, ate: null, velho: true } as any;
+            // servidor fora do ar: vale o que foi confirmado antes, se ainda não venceu
+            const g = st ? null : await DataStore.get<Licenca & { conta: string; }>(LIC_KEY);
+            if (st) { /* já decidido */ } else if (g?.conta === minhaConta() && (g.livre || g.ate && Date.parse(g.ate) > Date.now())) st = { ...g, valida: true };
+            else texto = "Não deu para conferir sua key agora (sem resposta do servidor). Tentando de novo em alguns minutos.";
+        }
+        if (st?.valida) {
+            if (!(st as any).velho) DataStore.set(LIC_KEY, { conta: minhaConta(), livre: st.livre, ate: st.ate, valida: true }).catch(() => { });
+            liberado = true;
+            caixaKey?.remove(); caixaKey = null;
+            if (!painelLigado) { painelLigado = true; await pluginAqui.ligarPainel(); }
+            // avisa um dia antes de vencer
+            if (!st.livre && st.ate && Date.parse(st.ate) - Date.now() < 86_400_000 && !avisouVence) avisouVence = true, showToast({ text: `Sua key vence ${new Date(st.ate).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}` });
+            return;
+        }
+        liberado = false;
+        if (painelLigado) { painelLigado = false; pluginAqui.desligarPainel(); }
+        if (!texto) texto = st?.ate ? "Sua key venceu. Cole uma key nova para continuar." : "Cole sua key (1, 7 ou 30 dias) para usar o painel.";
+        mostrarCaixaKey(texto, logado);
+    } finally { conferindoKey = false; }
+}
+
 export default definePlugin({
     name: "PainelMediador",
     description: "Etiquetas nas filas (análise, dúvida, reembolso, RV, PIX, prazo de pagar), painel de análises e tickets",
@@ -5188,7 +5273,7 @@ export default definePlugin({
     settings,
 
     // botão direito no jogador (nome, avatar ou perfil) -> Marcar como golpe
-    contextMenus: {
+    contextMenus: soComKey({
         "user-context": (children: any[], props: any) => {
             menuGolpe(children, props);
             // botão direito no jogador dentro de uma fila: aviso de W.O.
@@ -5213,14 +5298,15 @@ export default definePlugin({
         // filas em tópico (thread) usam outro menu
         "thread-context": (children: any[], props: any) => { menuRegras(children, props); menuCanalVigia(children, props); menuEtiquetas(children, props); },
         "message": menuMensagem
-    },
+    }),
 
     chatBarButton: {
         icon: IconeRapidas,
-        render: BotaoRapidas
+        render: (p: any) => liberado ? React.createElement(BotaoRapidas, p) : null
     },
 
     renderMessageAccessory: props => {
+        if (!liberado) return null;
         try {
             const m = props.message;
             if (props.isMessageSnapshot || !m) return null;
@@ -5302,6 +5388,7 @@ export default definePlugin({
 
     // ".config" no chat: abre a janela de configurar e não manda nada
     onBeforeMessageSend(_channelId: string, msg: any) {
+        if (!liberado) return;
         // .ia / .relatorio: abre o relatório do turno (não vai nada para o chat)
         if ([".ia", ".relatorio", ".relatório"].includes(String(msg?.content ?? "").trim().toLowerCase())) {
             verRelatorio();
@@ -5313,6 +5400,23 @@ export default definePlugin({
     },
 
     async start() {
+        pluginAqui = this;
+        estiloKey = el("style") as HTMLStyleElement;
+        estiloKey.textContent = KEY_CSS;
+        document.head.append(estiloKey);
+        await conferirLicenca().catch(e => log("erro ao conferir a key", e));
+        relogioLicenca = setInterval(() => conferirLicenca().catch(e => log("erro ao conferir a key", e)), 5 * 60_000);
+    },
+
+    stop() {
+        clearInterval(relogioLicenca); relogioLicenca = null;
+        caixaKey?.remove(); caixaKey = null;
+        estiloKey?.remove(); estiloKey = null;
+        if (painelLigado) this.desligarPainel();
+        painelLigado = liberado = false;
+    },
+
+    async ligarPainel() {
         // atualiza a lista de dúvida de quem nunca mexeu nela
         if (DUVIDA_FRASES_ANTIGAS.includes(settings.store.duvidaFrases)) settings.store.duvidaFrases = DUVIDA_FRASES;
         if (settings.store.palavrasReembolso === "reembols,estorn,devolve") settings.store.palavrasReembolso = REEMBOLSO_PALAVRAS;
@@ -5406,7 +5510,7 @@ export default definePlugin({
         atualizar();
     },
 
-    stop() {
+    desligarPainel() {
         if (pagueAqui) clearInterval(pagueAqui);
         pagueAqui = null;
         fecharRapidas();
@@ -5449,12 +5553,13 @@ export default definePlugin({
         }
     }],
     comandoDigitado(texto: string, canal: any): string {
+        if (!liberado) return texto;
         const msg = { content: texto };
         if (canal?.id) seguro("comando da resposta", trocarComando)(canal.id, msg);
         return msg.content;
     },
 
-    flux: {
+    flux: soComKey({
         MESSAGE_CREATE: seguro("MESSAGE_CREATE", ({ message, optimistic }: any) => {
             if (!optimistic && message) seguro("chave da sala", mandarChaveDaSala)(message);
             if (!optimistic && vigiando(message?.channel_id)) seguro("vigia da fila", conferirVigia)(message);
@@ -5542,5 +5647,5 @@ export default definePlugin({
             }
         }),
         CONNECTION_OPEN: seguro("CONNECTION_OPEN", () => { conferirConta().catch(e => log("erro ao trocar de conta", e)); setTimeout(verificarCanais, 5000); })
-    }
+    })
 });
