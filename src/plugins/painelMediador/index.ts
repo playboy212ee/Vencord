@@ -450,6 +450,7 @@ interface Analise {
     status?: Status;
     entrouEm?: number;
     tela?: boolean;      // pediram tela, mas o meet ainda não foi criado
+    decididaEm?: number; // quando virou SS / vitória / W.O.
 }
 
 interface Ticket {
@@ -883,6 +884,7 @@ function mudarStatus(channelId: string, s: Status) {
     const a = analises.find(x => x.channelId === channelId);
     if (!a) return;
     a.status = s;
+    a.decididaEm = Date.now();
     log(`#${a.canal} -> ${s}`);
     historico.decisoes.push({ canal: a.canal, status: s, em: Date.now() });
     salvarHistorico();
@@ -1198,6 +1200,9 @@ function processarFila(m: any) {
         agendarConversa(m.channel_id, 0);
         filas[m.channel_id] = filaNova(filas[m.channel_id], { ini: agora });
     }
+    // a partida acabou (paga, .v, SS...) faz tempo e chegou mensagem do bot ou de jogador que não estava nela: é outra partida no mesmo tópico
+    const acabou = terminouEm(m.channel_id);
+    if (acabou && autor.id !== eu && (autor.bot || !filas[m.channel_id]?.hist[autor.id]) && agora - acabou > 30 * 60_000) partidaNova(m.channel_id, "mensagem nova 30 min depois que a partida acabou", agora - 1000);
     // o bot mandou o cartão de cobrança de novo: é outra partida no mesmo tópico (mesmo sem fechar nem mudar o número)
     const velha = filas[m.channel_id];
     if (velha && autor.bot && COBRANCA_RE.test(textoDoBot(m))) {
@@ -1208,6 +1213,7 @@ function processarFila(m: any) {
             contarPartida(m.channel_id);
             agendarConversa(m.channel_id, 0);
             filas[m.channel_id] = filaNova(undefined, { ini: agora, nome: canal?.name });
+            limparResto(m.channel_id, agora);
         }
     }
     // mensagem de antes desta fila começar (história da partida anterior carregando): não conta
@@ -1884,7 +1890,9 @@ const menuEtiquetas: NavContextMenuPatchCallback = (children, { channel }: any) 
     children.push(React.createElement(Menu.MenuItem, { id: "pm-etq", label: "Etiquetas" },
         React.createElement(Menu.MenuItem, { id: "pm-etq-por", label: "Colocar etiqueta" }, ...colocar),
         ...tirar.length ? [React.createElement(Menu.MenuItem, { id: "pm-etq-tirar", label: "Tirar etiqueta" }, ...tirar)] : [],
-        ...tem ? [React.createElement(Menu.MenuItem, { id: "pm-etq-limpar", label: "Voltar ao automático", action: () => { delete etqCanal[channel.id]; salvarEtqCanal(); atualizar(); } })] : []));
+        ...tem ? [React.createElement(Menu.MenuItem, { id: "pm-etq-limpar", label: "Voltar ao automático", action: () => { delete etqCanal[channel.id]; salvarEtqCanal(); atualizar(); } })] : [],
+        ...filas[channel.id] || analises.some(a => a.channelId === channel.id) || tem
+            ? [React.createElement(Menu.MenuItem, { id: "pm-etq-zerar", label: "🧹 Partida nova (zerar tudo)", color: "danger", action: () => partidaNova(channel.id, "zerado por você") })] : []));
 };
 
 function etiquetasDoCanal(id: string): Etiqueta[] {
@@ -2052,9 +2060,34 @@ function entrouNoTopico(channelId: string | undefined) {
         delete filas[channelId];
         salvarFilas(); agendarMarcacao();
     }
+    limparResto(channelId, agora - 120_000);
     // 2 min de folga: o que os jogadores mandaram logo antes de você ser colocado ainda é desta partida
     topicoFechou[channelId] = agora - 120_000;
     salvarFechou();
+}
+
+/** análise e etiquetas postas na mão de antes de "desde" saem (são da partida anterior) */
+function limparResto(channelId: string, desde: number) {
+    const a = analises.find(x => x.channelId === channelId);
+    if (a && a.pedidaEm < desde) { log(`#${a.canal}: análise da partida anterior removida`); concluir(channelId); }
+    if (etqCanal[channelId]) { delete etqCanal[channelId]; salvarEtqCanal(); atualizar(); }
+}
+/** quando a partida deste tópico acabou (paga, .v, análise decidida); 0 = ainda rolando */
+function terminouEm(channelId: string): number {
+    const f = filas[channelId], a = analises.find(x => x.channelId === channelId);
+    const decidida = a && (a.status ?? "pendente") !== "pendente" ? a.decididaEm ?? a.pedidaEm : 0;
+    return Math.max(f?.pago && !f.pago.saindo ? f.pago.em : 0, f?.v?.em ?? 0, decidida);
+}
+/** outra partida no mesmo tópico: zera tudo (fila, análise, etiquetas na mão); o que veio antes de "desde" não conta */
+function partidaNova(channelId: string, motivo: string, desde = Date.now()) {
+    const f = filas[channelId];
+    log(`#${f?.nome ?? (ChannelStore.getChannel(channelId) as any)?.name ?? channelId}: ${motivo} -> partida nova, etiquetas zeradas`);
+    if (f) { contarPartida(channelId); delete filas[channelId]; salvarFilas(); }
+    agendarConversa(channelId, 0);
+    limparResto(channelId, desde);
+    topicoFechou[channelId] = desde;
+    salvarFechou();
+    agendarMarcacao(); atualizar();
 }
 
 function fecharCanal(channelId: string | undefined, motivo: string) {
@@ -2066,6 +2099,7 @@ function fecharCanal(channelId: string | undefined, motivo: string) {
     if (tk && !tk.fim) { tk.fim = Date.now(); salvarHistorico(); }
     agendarConversa(channelId, 0);
     if (filas[channelId]) { contarPartida(channelId); delete filas[channelId]; salvarFilas(); agendarMarcacao(); }
+    if (etqCanal[channelId]) { delete etqCanal[channelId]; salvarEtqCanal(); atualizar(); }
     if (!analises.some(a => a.channelId === channelId)) return;
     log(`removido (${motivo}): ${channelId}`);
     concluir(channelId);
@@ -5159,6 +5193,11 @@ export default definePlugin({
             // te colocaram no tópico: é uma partida nova (o tópico privado é reaproveitado)
             const postos: any[] = ev?.addedMembers ?? ev?.added_members ?? [];
             if (eu && postos.some(x => (x?.userId ?? x?.user_id ?? x?.id) === eu)) entrouNoTopico(ev.id);
+            // colocaram outros jogadores num tópico cuja partida já acabou: é a próxima partida
+            else if (ev?.id && postos.some(x => { const id = x?.userId ?? x?.user_id ?? x?.id; return id && id !== eu && !(UserStore.getUser(id) as any)?.bot; })) {
+                const acabou = terminouEm(ev.id);
+                if (acabou && Date.now() - acabou > 2 * 60_000) partidaNova(ev.id, "entraram jogadores novos depois que a partida acabou");
+            }
         }),
         CONNECTION_OPEN: seguro("CONNECTION_OPEN", () => { conferirConta().catch(e => log("erro ao trocar de conta", e)); setTimeout(verificarCanais, 5000); })
     }
