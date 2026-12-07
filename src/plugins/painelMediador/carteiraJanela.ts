@@ -483,6 +483,7 @@ export async function pedirJunta(amb: Ambiente, discordId: string): Promise<stri
 }
 
 export async function abrirCarteira(amb: Ambiente, op: { aba?: Aba; fila?: Fila | null; jogadores?: Partial<Destino>[]; valorCents?: number; } = {}) {
+    ambAtual = amb;
     const j = janela("pmc-grande");
     const nav = el("div", "pmc-abas");
     const corpo = el("div", "pmc-corpo");
@@ -508,7 +509,7 @@ export async function abrirCarteira(amb: Ambiente, op: { aba?: Aba; fila?: Fila 
 
     const TELAS: Record<Aba, (atual: () => boolean) => Promise<HTMLElement>> = {
         async inicio(atual) {
-            const [me, ext] = await Promise.all([amb.api("GET", "/api/me"), amb.api("GET", "/api/extrato?limit=30")]);
+            const [me, ext] = await Promise.all([amb.api("GET", "/api/me"), amb.api("GET", "/api/extrato?limit=50")]);
             meuNome = me.nome ?? "";
             const jt = me.junta;
             const valor = el("input", "pmc-in");
@@ -540,8 +541,7 @@ export async function abrirCarteira(amb: Ambiente, op: { aba?: Aba; fila?: Fila 
                 me.taxas?.mediaPorPixCents != null && el("div", "pmc-sub", `Média de ${centavos(me.taxas.mediaPorPixCents)} por Pix (${me.taxas.pixQuantidade} Pix).`),
                 area,
                 el("h3", "", "Extrato"),
-                ext.length ? el("div", "", ...ext.map((x: any) => el("div", "pmc-ext", el("div", "", x.descricao ?? x.tipo, el("div", "pmc-sub", [jt && x.mediador && (x.mediador === meuNome ? "sua carteira" : `carteira de ${x.mediador}`), quando(x.criado)].filter(Boolean).join(" · "))), el("b", `pmc-num ${x.valor_cents > 0 ? "pmc-bom" : ""}`, dinheiro(x.valor_cents)))))
-                    : el("div", "pmc-sub", "Nada por aqui ainda. Faça o primeiro depósito."));
+                ext.length ? listaExtrato(ext, !!jt, atual) : el("div", "pmc-sub", "Nada por aqui ainda. Faça o primeiro depósito."));
         },
         async pix(atual) {
             const q = el("input", "pmc-in");
@@ -553,18 +553,28 @@ export async function abrirCarteira(amb: Ambiente, op: { aba?: Aba; fila?: Fila 
             de.title = "De"; ate.title = "Até";
             const lista = el("div");
             if (!meuNome) amb.api("GET", "/api/me").then((me: any) => { meuNome = me?.nome ?? ""; }).catch(() => { });
-            const buscar = async () => {
-                const p = new URLSearchParams({ limit: "100", grupo: grupo.value, q: q.value.trim(), de: de.value, ate: ate.value });
+            // todos os Pix ficam guardados para sempre: a lista vem de 100 em 100 ("Carregar mais")
+            let vez = 0;
+            const buscar = async (antes?: string) => {
+                const minha = antes ? vez : ++vez;
+                const p = new URLSearchParams({ limit: "100", grupo: grupo.value, q: q.value.trim(), de: de.value, ate: ate.value, antes: antes ?? "" });
                 for (const [k, v] of [...p]) if (!v) p.delete(k);
                 try {
                     const r: Pagamento[] = await amb.api("GET", `/api/pagamentos?${p}`);
-                    if (atual()) lista.replaceChildren(...(r.length ? r.map(x => linhaPix(amb, x, false, buscar)) : [el("div", "pmc-sub", grupo.value === "pendentes" && !q.value ? "Nenhum Pix saindo agora." : "Nada encontrado.")]));
+                    if (!atual() || minha !== vez) return;
+                    lista.querySelector(".pmc-mais")?.remove();
+                    const linhas = r.map(x => linhaPix(amb, x, false, () => buscar()));
+                    if (!antes) lista.replaceChildren(...(linhas.length ? linhas : [el("div", "pmc-sub", grupo.value === "pendentes" && !q.value ? "Nenhum Pix saindo agora." : "Nada encontrado.")]));
+                    else lista.append(...linhas);
+                    const ult = r.at(-1);
+                    if (r.length === 100 && ult) lista.append(botao("Carregar mais Pix", "pmc-sec pmc-mais", b => ocupado(b, "Carregando…", () => buscar(`${ult.criado}|${ult.id}`))));
+                    else if (antes || r.length > 20) lista.append(el("div", "pmc-sub pmc-mais", "Esses são todos."));
                 } catch (e) { lista.replaceChildren(el("div", "pmc-erro", msgErro(e))); }
             };
-            grupo.onchange = de.onchange = ate.onchange = buscar;
+            grupo.onchange = de.onchange = ate.onchange = () => buscar();
             q.onkeydown = ev => { if (ev.key === "Enter") buscar(); };
             buscar();
-            return el("div", "", el("div", "pmc-linha", q, botao("Buscar", "pmc-sec", buscar)), el("div", "pmc-linha", grupo, de, ate), lista);
+            return el("div", "", el("div", "pmc-linha", q, botao("Buscar", "pmc-sec", () => buscar())), el("div", "pmc-linha", grupo, de, ate), lista);
         },
         async lotes(atual) {
             const r: any[] = await amb.api("GET", "/api/lotes?limit=50");
@@ -688,6 +698,25 @@ export async function abrirCarteira(amb: Ambiente, op: { aba?: Aba; fila?: Fila 
 
     await mostrar(op.aba ?? "inicio");
 }
+
+/** extrato inteiro, de 50 em 50 ("Carregar mais"); nada some */
+function listaExtrato(primeiros: any[], junta: boolean, atual: () => boolean) {
+    const caixa = el("div");
+    const linha = (x: any) => el("div", "pmc-ext", el("div", "", x.descricao ?? x.tipo, el("div", "pmc-sub", [junta && x.mediador && (x.mediador === meuNome ? "sua carteira" : `carteira de ${x.mediador}`), quando(x.criado)].filter(Boolean).join(" · "))), el("b", `pmc-num ${x.valor_cents > 0 ? "pmc-bom" : ""}`, dinheiro(x.valor_cents)));
+    const por = (lst: any[]) => {
+        caixa.querySelector(".pmc-mais")?.remove();
+        caixa.append(...lst.map(linha));
+        const ult = lst.at(-1);
+        if (lst.length >= 50 && ult) caixa.append(botao("Carregar mais", "pmc-sec pmc-mais", b => ocupado(b, "Carregando…", async () => {
+            const mais = await ambAtual!.api("GET", `/api/extrato?limit=50&antes=${encodeURIComponent(`${ult.criado}|${ult.id}`)}`);
+            if (atual()) por(mais);
+        })));
+        else if (caixa.childElementCount > 20) caixa.append(el("div", "pmc-sub pmc-mais", "Esse é o começo do extrato."));
+    };
+    por(primeiros);
+    return caixa;
+}
+let ambAtual: Ambiente | null = null;
 
 /** botão que pede o segundo clique para confirmar */
 function confirmar2(rotulo: string, pergunta: string, fn: () => void) {
