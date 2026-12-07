@@ -67,7 +67,7 @@ if exist "%TGZ%" del /q "%TGZ%"
 curl -fL --retry 2 -o "%TGZ%" "%SERVIDOR%/plugin/baixar?key=%KEY%"
 if errorlevel 1 goto erro_key
 rem o tar do GitHub vem com uma pasta por cima; --strip-components=1 tira ela
-tar -xzf "%TGZ%" -C "%PASTA%" --strip-components=1 || goto erro
+tar -xzf "%TGZ%" -C "%PASTA%" || goto erro
 del /q "%TGZ%" >nul 2>nul
 cd /d "%PASTA%" || goto erro
 rem guarda a key (so neste PC) para o atualizador usar depois

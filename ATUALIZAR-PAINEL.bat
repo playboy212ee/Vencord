@@ -32,7 +32,7 @@ if exist "%TGZ%" del /q "%TGZ%"
 curl -fL --retry 2 -o "%TGZ%" "%SERVIDOR%/plugin/baixar?key=%KEY%"
 if errorlevel 1 goto erro_key
 rem substitui os arquivos do painel (mantem node_modules e a key)
-tar -xzf "%TGZ%" -C "%PASTA%" --strip-components=1 || goto erro
+tar -xzf "%TGZ%" -C "%PASTA%" || goto erro
 del /q "%TGZ%" >nul 2>nul
 cd /d "%PASTA%" || goto erro
 git init -q >nul 2>nul
