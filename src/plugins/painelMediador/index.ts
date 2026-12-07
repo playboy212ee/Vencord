@@ -1560,6 +1560,11 @@ const salvarPix = async () => carregado && DataStore.set(PIX_KEY, pixCarteira).c
 const ambiente: Ambiente = {
     async api(metodo, caminho, corpo) {
         if (!Native?.carteiraApi) throw new ErroApi("REINICIAR", "Feche o Discord pelo ícone perto do relógio e abra de novo para usar a carteira.");
+        // Pix de fila: manda quando a partida de agora começou (o servidor separa as partidas do mesmo tópico)
+        if (metodo === "POST" && (caminho === "/api/pix" || caminho === "/api/reembolso") && corpo?.fila?.canal) {
+            const desde = inicioDaFila(corpo.fila.canal);
+            if (desde) corpo = { ...corpo, fila: { ...corpo.fila, desde } };
+        }
         const r = await Native.carteiraApi(minhaConta(), metodo, caminho, corpo);
         if (r.status === 0) throw new ErroApi("SEM_RESPOSTA", "Sem resposta do servidor da carteira. Confira a internet e tente de novo.");
         // erro interno ou do caminho até o servidor: não dá para saber se o pedido foi feito
@@ -1673,8 +1678,10 @@ async function recuperarEnvios() {
         const { em } = f.pago;
         const ps: Pagamento[] | null = await ambiente.api("GET", `/api/pagamentos?fila=${canal}`).catch(() => null);
         if (!ps || filas[canal]?.pago?.pix !== ENVIANDO) continue; // sem resposta: tenta depois, sem liberar pagar de novo
+        // só o Pix pedido agora (perto da hora do clique): o mesmo tópico tem Pix de outras partidas com o mesmo nome
+        const comecou = inicioDaFila(canal);
         const p = ps.find(x => x.tipo === "PAGAR" && x.status !== "FALHOU" && x.status !== "CANCELADO"
-            && (x.fila_nome === f.nome || new Date(x.criado).getTime() > em - 10 * 60_000)); // o canal pode ter mudado de nome
+            && new Date(x.criado).getTime() > Math.max(em - 10 * 60_000, comecou - 60_000));
         if (p) { registrarPix(p); continue; }
         desfazerPago(canal);
         showToast({ text: `O Pix de ${f.nome} não foi enviado. Pague de novo.`, variant: "critical" });

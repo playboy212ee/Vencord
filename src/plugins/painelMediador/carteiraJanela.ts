@@ -229,8 +229,8 @@ async function enviarPix(amb: Ambiente, tipo: "PAGAR" | "REEMBOLSO", fila: Fila 
         if (!(e instanceof ErroApi)) amb.log("erro ao pagar", e);
         // sem resposta: o Pix pode ter saído. O canal continua em PAGANDO até o painel confirmar com o servidor
         if (naFila && (!(e instanceof ErroApi) || e.code === "SEM_RESPOSTA")) return {};
-        // "já paga": também quem decide é a conferência com o servidor
-        if (naFila && (e as ErroApi).code !== "FILA_JA_PAGA") amb.aoFalhar?.(naFila, msgErro(e));
+        // recusado pelo servidor (inclusive "já paga"): nada saiu, a fila volta ao normal (você decide se paga mesmo assim)
+        if (naFila) amb.aoFalhar?.(naFila, msgErro(e));
         return { erro: e instanceof ErroApi ? e : new ErroApi("ERRO", msgErro(e)) };
     } finally { if (!naFila && fila) amb.reembolsando?.(fila, false); }
 }
