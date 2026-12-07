@@ -1562,8 +1562,12 @@ const ambiente: Ambiente = {
         if (!Native?.carteiraApi) throw new ErroApi("REINICIAR", "Feche o Discord pelo ícone perto do relógio e abra de novo para usar a carteira.");
         // Pix de fila: manda quando a partida de agora começou (o servidor separa as partidas do mesmo tópico)
         if (metodo === "POST" && (caminho === "/api/pix" || caminho === "/api/reembolso") && corpo?.fila?.canal) {
-            const desde = inicioDaFila(corpo.fila.canal);
-            if (desde) corpo = { ...corpo, fila: { ...corpo.fila, desde } };
+            // sem saber quando começou: a primeira coisa desta fila (cobrança, print, chave, prazo) ou, no máximo, as últimas 3 horas
+            const f = filas[corpo.fila.canal];
+            const vistos = [f?.cobrar?.em, f?.timer?.inicio, f?.vencedor?.em, ...Object.values(f?.hist ?? {}).flatMap(h => [h.img, h.chave])].filter((t): t is number => !!t);
+            const partida = inicioDaFila(corpo.fila.canal); // começo certo (fixo): entra na identificação do pedido
+            const desde = partida || Math.max(Date.now() - 3 * 3_600_000, vistos.length ? Math.min(...vistos) - 30 * 60_000 : 0);
+            corpo = { ...corpo, fila: { ...corpo.fila, desde, ...partida ? { partida } : {} } };
         }
         const r = await Native.carteiraApi(minhaConta(), metodo, caminho, corpo);
         if (r.status === 0) throw new ErroApi("SEM_RESPOSTA", "Sem resposta do servidor da carteira. Confira a internet e tente de novo.");
