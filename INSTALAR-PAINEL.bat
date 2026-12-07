@@ -1,9 +1,10 @@
 @echo off
-setlocal EnableExtensions
+setlocal EnableExtensions EnableDelayedExpansion
 title Instalador - Painel do Mediador
 color 0B
 
-set "REPO=https://github.com/playboy212ee/Vencord"
+rem Servidor que entrega o painel (o mesmo da carteira). So baixa com uma key valida.
+set "SERVIDOR=https://carteiramediador.shardweb.app"
 set "PASTA=%USERPROFILE%\PainelMediador"
 
 echo.
@@ -13,15 +14,22 @@ echo  =====================================================
 echo.
 echo  Isso vai:
 echo    1. Instalar Git e Node.js (se ainda nao tiver)
-echo    2. Baixar o painel em %PASTA%
-echo    3. Fechar o Discord ^(normal, PTB e Canary^), instalar e abrir de novo
-echo.
-echo  Depois disso as atualizacoes chegam sozinhas.
+echo    2. Baixar o painel com a sua KEY em %PASTA%
+echo    3. Fechar o Discord ^(normal, PTB e Canary^), instalar e abrir
 echo.
 echo  Aviso: o Vencord e um cliente modificado e vai contra
 echo  os Termos do Discord. Use por sua conta.
 echo.
-pause
+
+rem ---------- key ----------
+set "KEY="
+set /p "KEY=  Cole a sua key (PM-XXXX-XXXX-XXXX) e tecle Enter: "
+if "%KEY%"=="" (
+    echo.
+    echo  Sem key nao da para baixar. Peca uma key e rode de novo.
+    pause
+    exit /b 1
+)
 
 rem ---------- 1. Git e Node ----------
 set "PATH=%PATH%;%ProgramFiles%\Git\cmd;%ProgramFiles%\nodejs"
@@ -38,7 +46,6 @@ if errorlevel 1 (
 
 where node >nul 2>nul
 if errorlevel 1 (
-    echo.
     echo  [1/5] Instalando Node.js...
     winget install --id OpenJS.NodeJS.LTS -e --silent --accept-package-agreements --accept-source-agreements
     if errorlevel 1 goto sem_winget
@@ -50,18 +57,26 @@ set "PATH=%PATH%;%ProgramFiles%\Git\cmd;%ProgramFiles%\nodejs"
 where git >nul 2>nul || goto reabrir
 where node >nul 2>nul || goto reabrir
 
-rem ---------- 2. Baixar / atualizar ----------
+rem ---------- 2. Baixar com a key ----------
 echo.
-echo  [2/5] Baixando o painel...
-if exist "%PASTA%\.git" (
-    git -C "%PASTA%" remote set-url origin %REPO%
-    git -C "%PASTA%" fetch origin main || goto erro
-    git -C "%PASTA%" checkout -q main
-    git -C "%PASTA%" reset -q --hard origin/main || goto erro
-) else (
-    git clone %REPO% "%PASTA%" || goto erro
-)
+echo  [2/5] Baixando o painel com a sua key...
+if exist "%PASTA%" rmdir /s /q "%PASTA%"
+mkdir "%PASTA%" || goto erro
+set "TGZ=%TEMP%\painel.tar.gz"
+if exist "%TGZ%" del /q "%TGZ%"
+curl -fL --retry 2 -o "%TGZ%" "%SERVIDOR%/plugin/baixar?key=%KEY%"
+if errorlevel 1 goto erro_key
+rem o tar do GitHub vem com uma pasta por cima; --strip-components=1 tira ela
+tar -xzf "%TGZ%" -C "%PASTA%" --strip-components=1 || goto erro
+del /q "%TGZ%" >nul 2>nul
 cd /d "%PASTA%" || goto erro
+rem guarda a key (so neste PC) para o atualizador usar depois
+> "%PASTA%\.painel-key" echo %KEY%
+attrib +h "%PASTA%\.painel-key" >nul 2>nul
+rem o build precisa de um repo git para a versao; cria um local (sem servidor)
+git init -q >nul 2>nul
+git add -A >nul 2>nul
+git -c user.name=painel -c user.email=painel@local commit -qm painel >nul 2>nul
 
 rem ---------- 3. Dependencias ----------
 echo.
@@ -80,7 +95,6 @@ taskkill /IM Discord.exe /F >nul 2>nul
 taskkill /IM DiscordPTB.exe /F >nul 2>nul
 taskkill /IM DiscordCanary.exe /F >nul 2>nul
 timeout /t 3 /nobreak >nul
-rem instala em cada Discord que existir no PC (normal, PTB e Canary). Se ja tiver outro Vencord (oficial, DM Finance...), troca pelo do painel
 set "ACHOU="
 if exist "%LOCALAPPDATA%\Discord\Update.exe" (
     set "ACHOU=1"
@@ -102,26 +116,20 @@ if not defined ACHOU (
     goto erro
 )
 
-if exist "%LOCALAPPDATA%\Discord\Update.exe" (
-    start "" "%LOCALAPPDATA%\Discord\Update.exe" --processStart Discord.exe
-)
-if exist "%LOCALAPPDATA%\DiscordPTB\Update.exe" (
-    start "" "%LOCALAPPDATA%\DiscordPTB\Update.exe" --processStart DiscordPTB.exe
-)
-if exist "%LOCALAPPDATA%\DiscordCanary\Update.exe" (
-    start "" "%LOCALAPPDATA%\DiscordCanary\Update.exe" --processStart DiscordCanary.exe
-)
+if exist "%LOCALAPPDATA%\Discord\Update.exe" start "" "%LOCALAPPDATA%\Discord\Update.exe" --processStart Discord.exe
+if exist "%LOCALAPPDATA%\DiscordPTB\Update.exe" start "" "%LOCALAPPDATA%\DiscordPTB\Update.exe" --processStart DiscordPTB.exe
+if exist "%LOCALAPPDATA%\DiscordCanary\Update.exe" start "" "%LOCALAPPDATA%\DiscordCanary\Update.exe" --processStart DiscordCanary.exe
 
 echo.
 echo  =====================================================
 echo     PRONTO!
 echo  =====================================================
 echo.
-echo  O Discord vai abrir com o Painel do Mediador ligado.
-echo  As atualizacoes chegam sozinhas (Vencord ^> Updater).
+echo  O Discord vai abrir com o Painel do Mediador.
+echo  No Discord, cole a sua key quando pedir.
 echo.
-echo  Para desinstalar, abra o PowerShell e rode:
-echo     cd "%PASTA%"; npx.cmd -y pnpm uninject
+echo  Para ATUALIZAR depois, rode o ATUALIZAR-PAINEL.bat.
+echo  Para desinstalar: cd "%PASTA%"  e  npx.cmd -y pnpm uninject
 echo.
 pause
 exit /b 0
@@ -140,6 +148,14 @@ exit /b 1
 echo.
 echo  Git/Node foram instalados, mas o Windows precisa recarregar.
 echo  FECHE esta janela e abra o INSTALAR-PAINEL.bat de novo.
+echo.
+pause
+exit /b 1
+
+:erro_key
+echo.
+echo  Nao deu para baixar. A key pode estar errada, vencida, ou sem internet.
+echo  Confira a key e tente de novo.
 echo.
 pause
 exit /b 1
