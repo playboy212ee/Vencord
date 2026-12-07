@@ -2680,6 +2680,8 @@ function conferirPagueAqui() {
             // só avisa quando ERA fechado (ou nem aparecia) e abriu; na primeira passada só anota
             // org que acabou de carregar: só anota (não dispara por tudo que já estava aberto)
             if (pagueConferido && ve && vePagueAqui[c.id] !== true && orgsPague.has(gid)) alertaPagueAqui(c);
+            // abriu o Discord com a renovação aberta e mensagem que você não leu: avisa também
+            else if (ve && !orgsPague.has(gid) && ReadStateStore.hasUnread(c.id)) alertaPagueAqui(c);
             vePagueAqui[c.id] = ve;
         }
         orgsPague.add(gid);
@@ -5381,6 +5383,9 @@ export default definePlugin({
             if (!optimistic && message) seguro("chave da sala", mandarChaveDaSala)(message);
             if (!optimistic && vigiando(message?.channel_id)) seguro("vigia da fila", conferirVigia)(message);
             if (optimistic || !message?.channel_id || ignorado((ChannelStore.getChannel(message.channel_id) as any)?.guild_id)) return;
+            // mensagem nova no canal de renovação / pague aqui (de outra pessoa): sirene
+            const canalMsg: any = ChannelStore.getChannel(message.channel_id);
+            if (canalMsg?.guild_id && message.author?.id !== minhaConta() && ehPagueAqui(canalMsg)) alertaPagueAqui(canalMsg);
             seguro("análise", processarAnalise)(message);
             seguro("fila", processarFila)(message);
             seguro("ticket", processarTicket)(message);
