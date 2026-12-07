@@ -123,11 +123,11 @@ function Esperar($op, $tipo) { $t = $metodo.MakeGenericMethod($tipo).Invoke($nul
 $leitor = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
 $dados = [System.IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream((New-Object IO.MemoryStream(, [IO.File]::ReadAllBytes($args[0]))))
 $img = Esperar ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($dados)) ([Windows.Graphics.Imaging.BitmapDecoder])
-# tamanho normal e pela metade: número muito grande só é lido na imagem menor
+# tamanho normal, pela metade e o dobro: número muito grande só é lido na imagem menor; letra pequena em fundo colorido, na maior
 # print do jogo: letra fina e estreita, só é lida com a imagem esticada
 $print = $args[1] -eq 'print'
 if ($print -and $img.PixelWidth -lt 900) { exit } # pequeno demais: um número errado muda o resultado
-foreach ($parte in $(if ($print) { 3 } else { 1, 2 })) {
+foreach ($parte in $(if ($print) { 3 } elseif ($img.PixelWidth -lt 1400) { 1, 2, 0.5 } else { 1, 2 })) {
     $t = New-Object Windows.Graphics.Imaging.BitmapTransform
     $kx = if ($print) { [Math]::Min(2.6, 7000 / $img.PixelWidth) } else { 1 / $parte }
     $ky = if ($print) { $kx / 1.3 } else { $kx }

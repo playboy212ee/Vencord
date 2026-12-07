@@ -6,7 +6,9 @@
 const VALOR = "(\\d{1,3}(?:\\.\\d{3})*[,.]\\d{2})(?!\\d)";
 const COBRANCA = new RegExp(`(?:valor a ser pago|precisam? pagar)[^\\d]{0,16}${VALOR}`, "i");
 const RECEBIDO = new RegExp(`valor recebido[^\\d]{0,24}${VALOR}`, "i");
-const NA_IMAGEM = new RegExp(`R.?\\s?\\$\\s*${VALOR}`, "i");
+// o leitor às vezes lê "R$" como "RS", "R5" ou só "$"
+const NA_IMAGEM = new RegExp(`(?:R\\S?\\s?[$S5§]|\\$)\\s*${VALOR}`, "i");
+const QUALQUER_VALOR = /(?<![\d/.,])(\d{1,4},\d{2})(?![\d/])/; // último recurso: o único número com centavos do cartão
 const SO_VALOR = /^\s*(\d{1,4},\d{2})\s*$/m; // "R$" e o número em linhas separadas
 const PAGADOR = /pagador[^\p{L}]*([\p{L}][\p{L} .'-]{2,60})/iu;
 
@@ -20,7 +22,7 @@ export interface Recebido { cents: number; nome?: string; pix?: "1/2" | "2/2"; }
 /** confirmação de um Pix; imagem = texto lido da imagem do bot */
 export function lerRecebido(t: string, imagem = false): Recebido | null {
     if (!(imagem ? /pix confirmado|pagamento aprovado|valor recebido/i : /valor recebido/i).test(t)) return null;
-    const c = cents((imagem ? NA_IMAGEM.exec(t) ?? SO_VALOR.exec(t) : RECEBIDO.exec(t))?.[1]);
+    const c = cents((imagem ? NA_IMAGEM.exec(t) ?? SO_VALOR.exec(t) ?? QUALQUER_VALOR.exec(t) : RECEBIDO.exec(t))?.[1]);
     if (!c) return null;
     return { cents: c, nome: PAGADOR.exec(t)?.[1].trim(), pix: /dois jogadores confirmados|dois pagaram/i.test(t) ? "2/2" : /aguardando o outro/i.test(t) ? "1/2" : undefined };
 }

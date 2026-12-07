@@ -1139,6 +1139,7 @@ function anotarRecebido(channelId: string, msgId: string, r: Recebido) {
     if (r.pix === "2/2") { f.pixOk = comecou(f); delete f.pix; } else if (r.pix && !f.pixOk) f.pix = r.pix;
     (f.rec ??= {})[msgId] = r;
     f.recEm = Date.now();
+    delete f.trocoOculto; // pagamento novo: mostra a diferença de novo
     if (f.cobrar && r.cents !== f.cobrar.c) log(`#${f.nome}: ${r.nome ?? "jogador"} pagou ${dinheiro(r.cents)}, era ${dinheiro(f.cobrar.c)}`);
     salvarFilas(); agendarMarcacao();
 }
@@ -1149,15 +1150,18 @@ function conferirRecebido(m: any, f: Fila) {
     if (c) f.cobrar = { c, em: Date.now() };
     const r = lerRecebido(t);
     if (r) { anotarRecebido(m.channel_id, m.id, r); return; }
-    if (f.v || f.vencedor || !settings.store.lerImagemPix || !(Native as any)?.lerImagem || imagensLidas.has(m.id)) return;
+    if (f.v || f.vencedor || !settings.store.lerImagemPix || !(Native as any)?.lerImagem) return;
     const url = imagemDoBot(m);
-    if (!url) return;
-    imagensLidas.add(m.id);
+    // o bot edita o cartão (aguardando -> confirmado): imagem nova é lida de novo
+    if (!url || imagensLidas.has(m.id + url)) return;
+    imagensLidas.add(m.id + url);
+    if (imagensLidas.size > 500) imagensLidas.delete(imagensLidas.values().next().value!);
     Native.lerImagem(url).then((lido: string) => {
         const cobrou = lerCobranca(lido);
         if (cobrou && filas[m.channel_id]) filas[m.channel_id].cobrar = { c: cobrou, em: Date.now() };
         const x = lerRecebido(lido, true);
         if (x) anotarRecebido(m.channel_id, m.id, x);
+        else if (/pix confirmado|pagamento aprovado/i.test(lido)) log(`#${filas[m.channel_id]?.nome}: Pix confirmado na imagem, mas não deu para ler o valor`);
     }).catch((e: unknown) => log("erro ao ler imagem do Pix", e));
 }
 
