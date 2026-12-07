@@ -2618,8 +2618,11 @@ let popupAlerta: HTMLDivElement | null = null;
 // sem acento: "renovação" escrito de outro jeito (ou com ç/ã montados diferente) também conta
 const semAcento = (t: string) => t.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 function ehPagueAqui(canal: any): boolean {
-    const nome = semAcento(canal?.name ?? "");
-    return !!nome && lista(settings.store.palavrasPagueAqui).some(p => nome.includes(semAcento(p)));
+    // o nome tem que COMEÇAR com a palavra (tirando emoji e "・" da frente): "💰・renovação" conta,
+    // "bot-renovação-auto" (canal de loja de bot) não
+    const nome = semAcento(canal?.name ?? "").replace(/^[^a-z0-9]+/, "");
+    if (!nome || /(^|[^a-z])bots?([^a-z]|$)/.test(nome)) return false;
+    return lista(settings.store.palavrasPagueAqui).some(p => { const w = semAcento(p).trim(); return !!w && nome.startsWith(w); });
 }
 
 function sirene() {
