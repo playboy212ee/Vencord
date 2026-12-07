@@ -4160,12 +4160,9 @@ function textoAguarde(n: number, guildId?: string): string {
     ] : n === 1 ? [
         "Só 1 na sua frente",
         um(["Tô terminando essa e logo entro na sua", "Falta só uma antes da sua, já já chego aí", "Termino essa aqui e a próxima é a sua"])
-    ] : n <= 3 ? [
-        `Tem ${n} na sua frente`,
-        um(["Já já chego na sua", "Logo é a sua vez", "Daqui a pouco eu entro na sua"])
     ] : [
         `Tem ${n} na sua frente`,
-        um(["Vai demorar um pouquinho, mas a sua tá anotada", "Tá cheio agora, mas já chego na sua", "Aguarda um pouco que a sua tá na fila"])
+        "Termino essas aqui e logo entro na sua"
     ];
     // sem barra de citação nem letra miúda: só texto, como se fosse digitado
     return `${esp ? esp + " " : ""}**${titulo}**\n${frase}${fim ? " " + fim : ""}`;
