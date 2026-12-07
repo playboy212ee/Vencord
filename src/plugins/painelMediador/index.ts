@@ -282,7 +282,7 @@ const settings = definePluginSettings({
     },
     botoesAviso: {
         type: OptionType.BOOLEAN,
-        description: "Botões de aviso na fila: 'Manda tua chave', 'Pix enviado', 'Entrando agora' e 'Resultado da análise'",
+        description: "Botões de aviso na fila: 'Manda tua chave', 'Pix enviado', 'Entrando agora', 'Resultado da análise' e 'Só pago às...'",
         default: true
     },
     minutosWo: {
@@ -383,6 +383,7 @@ const settings = definePluginSettings({
     tagJogo: { type: OptionType.BOOLEAN, description: "Etiqueta EM JOGO quando os dois pagaram e a partida está rolando", default: true },
     tagTroco: { type: OptionType.BOOLEAN, description: "Etiqueta +1,00 ou −1,00 quando pagaram a mais ou a menos", default: true },
     lerImagemPix: { type: OptionType.BOOLEAN, description: "Ler o valor do Pix quando o bot manda em imagem (o próprio Windows lê, não usa IA)", default: true },
+    prazoPelaPartida: { type: OptionType.BOOLEAN, description: "Prazo de pagar conta da hora da partida no print do histórico (23:30 + 2 min = paga às 23:32). Se não der para ler, conta de quando mandou", default: true },
 
     /* ---- resumo do dia ---- */
     taxaFila: {
@@ -474,9 +475,9 @@ interface Fila {
     golpe?: string[];                                // desses, os marcados como golpe
     golpeOculto?: boolean;                           // você apagou o aviso nessa fila
     nome?: string;                                   // nome do canal quando a partida começou
-    hist: Record<string, { img?: number; chave?: number; chaveTxt?: string; }>;
+    hist: Record<string, { img?: number; chave?: number; chaveTxt?: string; fim?: number; horaFim?: string; }>;
     // liberado = RV de quem perdeu: pode pagar na hora
-    timer?: { inicio: number; autor: string; parado?: number; motivo?: string; liberado?: number; };
+    timer?: { inicio: number; autor: string; parado?: number; motivo?: string; liberado?: number; pelaHora?: string; };
     vencedor?: { ids: string[]; nome?: string; em: number; };   // "Vencedor definido!" do bot
     rvPor?: string;                                  // quem pediu o RV que vale
     marcado?: boolean;                               // te marcaram nessa aposta
@@ -1297,6 +1298,7 @@ function processarFila(m: any) {
                         inicio: agora, autor: comChave,
                         motivo: `Bot definiu ${u?.globalName ?? u?.username ?? v!.nome ?? "o vencedor"} + chave (${f.hist[comChave].chaveTxt})`
                     };
+                    contarDaPartida(f);
                     if (f.rvPor && f.rvPor !== comChave) f.timer.liberado = agora;
                 }
             }
@@ -1383,7 +1385,7 @@ function processarFila(m: any) {
     // e print reclamando de W.O / chamando adm também não (ex: "E esse wo Adm")
     const naoEhHist = !!texto && (temPalavra(texto, settings.store.palavrasParar)
         || temPalavra(texto, "wo,w.o,w o,adm,bug,hack,denuncia,denúncia"));
-    if (temImagem(m) && !naoEhHist) { h.img = agora; mudou = true; }
+    if (temImagem(m) && !naoEhHist) { h.img = agora; mudou = true; horaDoHistorico(m, autor.id); }
     const chave = texto ? extrairChave(texto) : null;
     if (chave) {
         h.chave = agora;
@@ -1407,6 +1409,7 @@ function processarFila(m: any) {
             inicio: parOk ? Math.max(h.img!, h.chave!) : h.chave!, autor: autor.id,
             motivo: `${autor.globalName ?? autor.global_name ?? autor.username} mandou ${parOk ? "print + " : ""}chave (${h.chaveTxt})`
         };
+        contarDaPartida(f);
         if (f.rvPor && f.rvPor !== autor.id) f.timer.liberado = f.timer.inicio;
         log(`#${canal?.name}: histórico + chave recebidos, prazo começou`);
         mudou = true;
@@ -1432,6 +1435,30 @@ function processarFila(m: any) {
     }
 
     if (mudou) { salvarFilas(); agendarMarcacao(); }
+}
+
+/** o prazo de pagar conta da hora em que a partida acabou (lida no print do histórico), se for antes */
+function contarDaPartida(f: Fila) {
+    const t = f.timer, h = t && f.hist[t.autor];
+    if (!t || !h?.fim || t.parado || t.pelaHora || h.fim >= t.inicio || !settings.store.prazoPelaPartida) return false;
+    t.inicio = h.fim;
+    t.pelaHora = h.horaFim;
+    t.motivo = `${t.motivo ?? ""} · conta da partida às ${h.horaFim}`;
+    log(`#${f.nome}: prazo de pagar conta da partida às ${h.horaFim}`);
+    return true;
+}
+/** print do histórico: lê a hora da última partida (o Windows lê, não usa IA) */
+function horaDoHistorico(m: any, autorId: string) {
+    if (!settings.store.prazoPelaPartida) return;
+    lerPrint(m).then(x => {
+        const f = filas[m.channel_id], h = f?.hist[autorId];
+        // só a partida desta fila (nem print antigo, nem hora de outro fuso)
+        if (!x || !h || x.tipo !== "vitoria" && x.tipo !== "derrota" || h.fim === x.fim) return;
+        h.fim = x.fim;
+        h.horaFim = x.hora;
+        contarDaPartida(f);
+        salvarFilas(); agendarMarcacao();
+    });
 }
 
 let confirmarTirarPago = "", confirmarTirarEm = 0;
@@ -3929,7 +3956,7 @@ function emojiDoServidor(guildId: string | undefined, palavras: string[]): strin
 /* ---------- emojis fixos de cada aviso (por org; "" = automático, "-" = nenhum) ---------- */
 const AVISOS_EMOJI: [string, string][] = [
     ["aguarde", "⏳ Telas na frente"], ["entrando", "📞 Entrando agora"], ["resultado", "📋 Resultado da análise"], ["chave", "🔑 Manda tua chave"],
-    ["historico", "📸 Pedir histórico"], ["pix", "💸 Pix enviado"], ["reembolso", "↩ Reembolso"], ["wo", "⏱ Aviso de W.O."]
+    ["historico", "📸 Pedir histórico"], ["pix", "💸 Pix enviado"], ["reembolso", "↩ Reembolso"], ["wo", "⏱ Aviso de W.O."], ["prazo", "⏱ Só pago às..."]
 ];
 const UNICODE_EMOJIS = ["⏳", "⌛", "🕐", "✅", "☑️", "✔️", "💜", "💙", "💚", "❤️", "🖤", "🔥", "⭐", "✨", "🏆", "🎮", "🎯", "💸", "💰", "🔑", "📸", "📞", "📋", "⚠️", "🚨", "🙏", "👍", "👀", "😎", "🤝"];
 type EmojisAviso = Record<string, Record<string, { ini?: string; fim?: string; }>>;
@@ -4037,6 +4064,26 @@ function textoHistorico(m: any) {
 }
 function textoPerdeuTela(m: any) {
     return comEmoji(`<@${m.author.id}> ${sorteia(["pode fazer a RV sim, mas como você pediu RV, perdeu o direito da tela que você pediu", "a RV pode, só que pedindo RV você perde o direito da tela que tinha pedido, beleza?", "pode ter RV, mas a tela que você pediu não vale mais, porque pediu RV depois"])}`, guildDe(m), "resultado");
+}
+/** "paga aí", "cadê o pix" antes de dar o tempo */
+const PEDE_PAGAR_RE = /(?<![\p{L}\d])(paga|pagar|pago|pagando|pagamento|pagou|pix|cad[eê]|demora|demorando|libera|manda\s+a[ií])(?![\p{L}\d])/iu;
+function pedindoPagamento(m: any, f: Fila | undefined): boolean {
+    const t = f?.timer;
+    if (!f || !t || t.parado || t.liberado || f.pago) return false;
+    const quando = Date.parse(m.timestamp) || Date.now(), texto = textoComEncaminhadas(m);
+    // pediu depois que o prazo começou e antes de liberar; a mensagem da chave não conta
+    return quando >= t.inicio - 60_000 && quando < fimDoPrazo(f) && PEDE_PAGAR_RE.test(texto) && !extrairChave(texto)?.valor;
+}
+function textoPrazo(m: any) {
+    const f = filas[m.channel_id], t = f?.timer, fim = f && t ? fimDoPrazo(f) : 0, min = settings.store.tempoPagar || 3;
+    if (!fim || Date.now() >= fim)
+        return comEmoji(`<@${m.author.id}> ${sorteia(["já deu o tempo, tô fazendo teu pix agora", "pronto, liberou, vou fazer teu pagamento", "já pode, tô mandando teu pix"])}`, guildDe(m), "prazo");
+    const as = `**${hora(fim)}**`, base = t?.pelaHora ? `a partida acabou às ${t.pelaHora}, ` : "";
+    return comEmoji(`<@${m.author.id}> ${sorteia([
+        `${base}tem ${min} min de prazo depois da partida, então só posso pagar às ${as}. Deu o horário eu te pago`,
+        `calma, o pagamento só libera às ${as} (${min} min depois da partida). Assim que der eu mando teu pix`,
+        `só posso pagar às ${as}, é o prazo de ${min} min depois da partida. Deu o horário eu faço teu pix`
+    ])}`, guildDe(m), "prazo");
 }
 function textoEntrando(m: any) {
     return comEmoji(sorteia(["Entrando na call agora, já tô aí", "Tô entrando agora, só um segundo", "Já tô entrando na call"]), guildDe(m), "entrando");
@@ -4496,19 +4543,31 @@ const SELOS: Record<Laudo["tipo"], (l: Laudo) => [string, string]> = {
 const imagemDoPrint = (m: any): string | undefined => [m, ...(m.message_snapshots ?? m.messageSnapshots ?? []).map((x: any) => x?.message)]
     .flatMap(x => x?.attachments ?? []).find((a: any) => /^image/.test(a.content_type ?? a.contentType ?? ""))?.url;
 
+const lendoPrint = new Map<string, Promise<Laudo | null>>();
+/** lê o print do histórico uma vez só (o botão do print e o prazo de pagar usam a mesma leitura); só mensagem recente */
+function lerPrint(m: any): Promise<Laudo | null> {
+    let p = lendoPrint.get(m.id);
+    if (p) return p;
+    const enviado = new Date(m.timestamp).getTime() || Date.now(), url = imagemDoPrint(m);
+    if (!url || Date.now() - enviado > 6 * 3_600_000 || !(Native as any)?.lerLinhas) return Promise.resolve(null);
+    p = Native.lerLinhas(url).then(l => {
+        const f = filas[m.channel_id], x = conferirPrint(l, enviado, f?.jogo && f.jogo < enviado ? f.jogo : undefined);
+        laudos.set(m.id, x);
+        if (laudos.size > 500) laudos.delete(laudos.keys().next().value!);
+        return x;
+    }).catch((e: unknown) => { log("erro ao ler print", e); return null; });
+    lendoPrint.set(m.id, p);
+    if (lendoPrint.size > 500) lendoPrint.delete(lendoPrint.keys().next().value!);
+    return p;
+}
+
 function PrintConferido({ message }: { message: any; }) {
     const [laudo, setLaudo] = React.useState(laudos.get(message.id));
     React.useEffect(() => {
-        const enviado = new Date(message.timestamp).getTime(), url = imagemDoPrint(message);
-        // só lê o que você está vendo, e só mensagem recente
-        if (laudos.has(message.id) || !url || Date.now() - enviado > 6 * 3_600_000 || !(Native as any)?.lerLinhas) return;
-        laudos.set(message.id, null);
-        Native.lerLinhas(url).then(l => {
-            const f = filas[message.channel_id], x = conferirPrint(l, enviado, f?.jogo && f.jogo < enviado ? f.jogo : undefined);
-            laudos.set(message.id, x);
-            if (laudos.size > 500) laudos.delete(laudos.keys().next().value!);
-            setLaudo(x);
-        }).catch((e: unknown) => log("erro ao ler print", e));
+        // só lê o que você está vendo (ou o que chegou numa fila)
+        let vivo = true;
+        lerPrint(message).then(x => { if (vivo) setLaudo(x); });
+        return () => { vivo = false; };
     }, [message.id]);
     if (!laudo) return null;
     const [txt, dica] = SELOS[laudo.tipo](laudo);
@@ -4856,6 +4915,9 @@ export default definePlugin({
                 // print do histórico de quem ainda não mandou chave
                 if (temImagem(m) && !f?.pago && !f?.hist?.[m.author.id]?.chave)
                     botoes.push(aviso("ch", m, "🔑 Manda tua chave", "#f6c453", () => textoChave(m)));
+                // "paga aí" antes de dar o tempo: responde a hora que libera
+                if (pedindoPagamento(m, f))
+                    botoes.push(aviso("pz", m, `⏱ Só pago às ${hora(fimDoPrazo(f!))}`, "#f0b232", () => textoPrazo(m)));
                 // fila paga ou PAGANDO (Pix já confirmado na carteira): avisa na mensagem da chave
                 if (f?.pago && extrairChave(textoComEncaminhadas(m))?.valor)
                     botoes.push(aviso("pe", m, "💸 Pix enviado", "#46d98b", () => textoPixEnviado(m, filas[m.channel_id]?.pago?.valor)));

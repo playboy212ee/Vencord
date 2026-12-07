@@ -4,7 +4,7 @@
  */
 
 export interface Linha { x: number; y: number; t: string; }
-export interface Laudo { tipo: "vitoria" | "derrota" | "antigo" | "conferir"; ganhou: boolean; hora: string; dia: string; }
+export interface Laudo { tipo: "vitoria" | "derrota" | "antigo" | "conferir"; ganhou: boolean; hora: string; dia: string; fim: number; }
 
 const MIN = 60_000;
 
@@ -35,7 +35,7 @@ export function ultimaPartida(l: Linha[]): { ganhou: boolean; fim: number; hora:
 export function conferirPrint(l: Linha[], enviado: number, inicio?: number): Laudo | null {
     const u = ultimaPartida(l);
     if (!u) return null;
-    const { ganhou, hora, dia } = u, laudo = (tipo: Laudo["tipo"]): Laudo => ({ tipo, ganhou, hora, dia });
+    const { ganhou, hora, dia } = u, laudo = (tipo: Laudo["tipo"]): Laudo => ({ tipo, ganhou, hora, dia, fim: u.fim });
     const desde = inicio ?? enviado - 40 * MIN;
     // a partida da fila acabou depois que ela começou e antes do print
     const cabe = (t: number) => t >= desde - MIN && t <= enviado + 3 * MIN;
