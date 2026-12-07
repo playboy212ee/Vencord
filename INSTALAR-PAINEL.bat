@@ -60,13 +60,23 @@ where node >nul 2>nul || goto reabrir
 rem ---------- 2. Baixar com a key ----------
 echo.
 echo  [2/5] Baixando o painel com a sua key...
+rem fecha o Discord antes: se estiver aberto, ele trava os arquivos da pasta
+taskkill /IM Discord.exe /F >nul 2>nul
+taskkill /IM DiscordPTB.exe /F >nul 2>nul
+taskkill /IM DiscordCanary.exe /F >nul 2>nul
+timeout /t 2 /nobreak >nul
 if exist "%PASTA%" rmdir /s /q "%PASTA%"
+if exist "%PASTA%" (
+    echo  Nao consegui apagar %PASTA%.
+    echo  Feche o Explorer ou o terminal que esteja aberto nessa pasta e rode de novo.
+    goto erro
+)
 mkdir "%PASTA%" || goto erro
 set "TGZ=%TEMP%\painel.tar.gz"
 if exist "%TGZ%" del /q "%TGZ%"
 curl -fL --retry 2 -o "%TGZ%" "%SERVIDOR%/plugin/baixar?key=%KEY%"
 if errorlevel 1 goto erro_key
-rem o tar do GitHub vem com uma pasta por cima; --strip-components=1 tira ela
+rem o arquivo sai do servidor sem pasta por cima: extrai direto
 tar -xzf "%TGZ%" -C "%PASTA%" || goto erro
 del /q "%TGZ%" >nul 2>nul
 cd /d "%PASTA%" || goto erro
