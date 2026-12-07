@@ -4937,7 +4937,7 @@ const CSS = `
   content: ""; width: 10px; height: 10px; flex: none; background: currentColor; -webkit-mask: var(--ic) center / contain no-repeat; mask: var(--ic) center / contain no-repeat; }
 ${cssIconesTag()}
 .pm-tag-pendente, .pm-tag-ss, .pm-tag-vencedor, .pm-tag-wo, .pm-tag-jogo, .pm-tag-tela, .pm-tag-aqui { cursor: default; }
-.pm-tag-pendente { --e: #4fb3ff; } .pm-tag-ss { --e: #ff5c61; } .pm-tag-vencedor { --e: #3ddc84; } .pm-tag-wo { --e: #8b97ff; } .pm-tag-jogo { --e: #4fb3ff; } .pm-tag-tela { --e: #ffd60a; }
+.pm-tag-pendente { --e: #4fb3ff; } .pm-tag-ss { --e: #ff5c61; } .pm-tag-vencedor { --e: #3ddc84; } .pm-tag-wo { --e: #ff4d52; } .pm-tag-jogo { --e: #4fb3ff; } .pm-tag-tela { --e: #ffd60a; }
 .pm-tag-troco { --e: #2ee6d6; } .pm-tag-pix { --e: #33c3ff; } .pm-tag-duvida { --e: #8b8fff; } .pm-tag-reembolso { --e: #ff6b6b; } .pm-tag-rv { --e: #3ddc84; } .pm-tag-recriar { --e: #ff9f43; } .pm-tag-round { --e: #c084fc; }
 .pm-tag-pago { --e: #9ca3af; } .pm-tag-pagando { --e: #a78bfa; animation: pm-pisca 1.2s infinite; }
 /* prazo: a linha embaixo vai acabando junto com o tempo */
