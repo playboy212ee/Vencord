@@ -65,13 +65,9 @@ taskkill /IM Discord.exe /F >nul 2>nul
 taskkill /IM DiscordPTB.exe /F >nul 2>nul
 taskkill /IM DiscordCanary.exe /F >nul 2>nul
 timeout /t 2 /nobreak >nul
-if exist "%PASTA%" rmdir /s /q "%PASTA%"
-if exist "%PASTA%" (
-    echo  Nao consegui apagar %PASTA%.
-    echo  Feche o Explorer ou o terminal que esteja aberto nessa pasta e rode de novo.
-    goto erro
-)
-mkdir "%PASTA%" || goto erro
+rem tenta limpar a pasta; se estiver travada, tudo bem: extrai por cima
+if exist "%PASTA%" rmdir /s /q "%PASTA%" >nul 2>nul
+if not exist "%PASTA%" mkdir "%PASTA%" || goto erro
 set "TGZ=%TEMP%\painel.tar.gz"
 if exist "%TGZ%" del /q "%TGZ%"
 curl -fL --retry 2 -o "%TGZ%" "%SERVIDOR%/plugin/baixar?key=%KEY%"
