@@ -7,7 +7,7 @@ import { DATA_DIR } from "@main/utils/constants";
 import { ChildProcess, execFile, spawn } from "child_process";
 import { randomUUID } from "crypto";
 import { BrowserWindow, IpcMainInvokeEvent, safeStorage, screen } from "electron";
-import { mkdir, readFile, unlink, writeFile } from "fs/promises";
+import { mkdir, readFile, rename, unlink, writeFile } from "fs/promises";
 import { hostname, tmpdir } from "os";
 import { join } from "path";
 
@@ -329,4 +329,46 @@ export async function abrirMeet(ev: IpcMainInvokeEvent, link: string, monitor: n
     const vez = abrindo.then(agora, agora);
     abrindo = vez.catch(() => { });
     return vez;
+}
+
+/* ================= atualizar sozinho =================
+ * O Vencord relê o renderer.js do disco a cada Ctrl+R. Então, quando o servidor tem uma
+ * versão nova, baixamos os arquivos novos e trocamos no disco. No próximo Ctrl+R já vale.
+ * (renderer.js e renderer.css trocam com Ctrl+R; preload/patcher pedem fechar e abrir o Discord.) */
+const DIST = __dirname; // onde ficam renderer.js, renderer.css... (o Vencord carrega daqui)
+const ARQUIVOS_OK = new Set(["renderer.js", "renderer.css", "preload.js", "patcher.js"]);
+
+async function baixarBinario(caminho: string, token: string): Promise<Buffer | null> {
+    try {
+        const r = await fetch(SERVIDOR + caminho, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(60_000) });
+        if (!r.ok) return null;
+        return Buffer.from(await r.arrayBuffer());
+    } catch { return null; }
+}
+
+/** confere se há versão nova; se tiver, baixa e troca os arquivos. Devolve a versão nova ou null. */
+export async function verificarAtualizacao(_: IpcMainInvokeEvent, conta: string, versaoAtual: string): Promise<{ novo: string; precisaReiniciar: boolean; } | null> {
+    if (!contaValida(conta)) return null;
+    const token = await tokenDe(conta);
+    if (!token) return null;
+    const r = await chamar("GET", "/api/plugin/versao", undefined, token);
+    const versao = r.json?.versao;
+    if (r.status !== 200 || typeof versao !== "string" || versao === versaoAtual) return null;
+    const arquivos: string[] = (Array.isArray(r.json.arquivos) && r.json.arquivos.length ? r.json.arquivos : ["renderer.js", "renderer.css"]).filter((n: string) => ARQUIVOS_OK.has(n));
+    // baixa tudo primeiro; só troca se tudo veio certo (não deixa o painel pela metade)
+    const baixados: [string, Buffer][] = [];
+    for (const nome of arquivos) {
+        const dados = await baixarBinario(`/api/plugin/arquivo?nome=${encodeURIComponent(nome)}`, token);
+        if (!dados || !dados.length) return null;
+        baixados.push([nome, dados]);
+    }
+    if (!baixados.length) return null;
+    try {
+        for (const [nome, dados] of baixados) {
+            const tmp = join(DIST, nome + ".novo");
+            await writeFile(tmp, dados);
+            await rename(tmp, join(DIST, nome));
+        }
+    } catch { return null; }
+    return { novo: versao, precisaReiniciar: !!r.json.precisaReiniciar };
 }

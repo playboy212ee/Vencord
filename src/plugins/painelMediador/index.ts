@@ -29,6 +29,7 @@ import { abrirCarteira, type Ambiente, CARTEIRA_CSS, type CobrancaSala, configur
 import { acharLembrada, guardarLembrada, type Lembrada, palavras } from "./comoAntes";
 import { conferirPrint, type Laudo } from "./prints";
 import { abrirRelatorio, fecharRelatorio, RELATORIO_CSS } from "./relatorioJanela";
+import { VERSAO } from "./versao";
 import { lerModo, type Modo, porEmojis, regraVale, semDados, semMencoes, TIPOS_REGRA, type TipoRegra } from "./regrasIA";
 import { diferencas, lerCobranca, lerRecebido, type Recebido, referencia } from "./recebidos";
 import { type Pedacos, Sincronia } from "./sincronia";
@@ -5184,6 +5185,7 @@ ${cssIconesTag()}
 // A carteira continua abrindo (botão na caixa) para nenhum Pix ficar preso.
 const LIC_KEY = "PainelMediador_licenca";
 let liberado = false, painelLigado = false, relogioLicenca: any = null, caixaKey: HTMLElement | null = null, estiloKey: HTMLStyleElement | null = null;
+let relogioAtualiza: any = null, avisouAtualizacao = false;
 let pluginAqui: any = null, conferindoKey = false, avisouVence = false;
 interface Licenca { valida: boolean; livre: boolean; ate: string | null; }
 /** só roda com a key válida */
@@ -5262,6 +5264,17 @@ async function conferirLicenca() {
         if (!texto) texto = st?.ate ? "Sua key venceu. Cole uma key nova para continuar." : "Cole sua key (1, 7 ou 30 dias) para usar o painel.";
         mostrarCaixaKey(texto, logado);
     } finally { conferindoKey = false; }
+}
+
+/** baixa sozinho a versão nova do painel (troca o arquivo no disco; o Ctrl+R aplica) */
+async function conferirAtualizacao() {
+    try {
+        const r = await (Native as any)?.verificarAtualizacao?.(minhaConta(), VERSAO);
+        if (r?.novo && !avisouAtualizacao) {
+            avisouAtualizacao = true;
+            showToast({ text: r.precisaReiniciar ? "Painel atualizado — feche e abra o Discord" : "Painel atualizado — dê Ctrl+R para aplicar", variant: "success" });
+        }
+    } catch (e) { log("erro ao conferir atualização", e); }
 }
 
 export default definePlugin({
@@ -5406,10 +5419,13 @@ export default definePlugin({
         document.head.append(estiloKey);
         await conferirLicenca().catch(e => log("erro ao conferir a key", e));
         relogioLicenca = setInterval(() => conferirLicenca().catch(e => log("erro ao conferir a key", e)), 5 * 60_000);
+        setTimeout(() => conferirAtualizacao(), 60_000);
+        relogioAtualiza = setInterval(() => conferirAtualizacao(), 20 * 60_000);
     },
 
     stop() {
         clearInterval(relogioLicenca); relogioLicenca = null;
+        clearInterval(relogioAtualiza); relogioAtualiza = null;
         caixaKey?.remove(); caixaKey = null;
         estiloKey?.remove(); estiloKey = null;
         if (painelLigado) this.desligarPainel();
