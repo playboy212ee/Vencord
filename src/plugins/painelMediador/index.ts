@@ -5211,15 +5211,25 @@ const KEY_CSS = `
 
 function mostrarCaixaKey(texto: string, logado: boolean) {
     caixaKey?.remove();
-    const campo = el("input") as HTMLInputElement, erro = el("p", "pmk-erro"), liberar = el("button", "pmk-pri", logado ? "Liberar" : "Entrar na carteira") as HTMLButtonElement;
+    const campo = el("input") as HTMLInputElement, erro = el("p", "pmk-erro"), liberar = el("button", "pmk-pri", "Liberar") as HTMLButtonElement;
     const carteira = el("button", "", "💼 Carteira"), fechar = el("button", "pmk-x", "✕");
     campo.placeholder = "PM-XXXX-XXXX-XXXX"; campo.spellcheck = false; campo.autocomplete = "off";
     erro.hidden = true;
     const ir = async () => {
-        if (!logado) { abrirCarteira(ambiente).catch(e => log("erro na carteira", e)); return; }
+        const key = campo.value.trim();
+        if (!key) { erro.textContent = "Cole sua key aqui."; erro.hidden = false; campo.focus(); return; }
         liberar.disabled = true; erro.hidden = true;
         try {
-            await ambiente.api("POST", "/api/key", { key: campo.value });
+            // já conectado: soma os dias na carteira que já existe. Senão: a key cria a carteira e já libera tudo.
+            if (logado) await ambiente.api("POST", "/api/key", { key });
+            else {
+                const r = await (Native as any).carteiraResgatarKey(minhaConta(), key);
+                if (r?.status !== 200) {
+                    // conta já existe: manda conectar pelo Discord (fluxo verificado) e depois colar a key
+                    if (r?.json?.erro?.code === "CONECTAR") abrirCarteira(ambiente).catch(e => log("erro na carteira", e));
+                    throw new Error(r?.json?.erro?.mensagem ?? "Não deu para liberar agora. Confira a internet e tente de novo.");
+                }
+            }
             showToast({ text: "Key ativada. Painel liberado!", variant: "success" });
             await conferirLicenca();
         } catch (e: any) { erro.textContent = e?.message ?? "Não deu certo. Tente de novo."; erro.hidden = false; }
@@ -5230,9 +5240,10 @@ function mostrarCaixaKey(texto: string, logado: boolean) {
     carteira.onclick = () => abrirCarteira(ambiente).catch(e => log("erro na carteira", e));
     fechar.onclick = () => { caixaKey?.remove(); caixaKey = null; };
     fechar.title = "Esconder (volta quando abrir o Discord de novo)";
-    caixaKey = el("div", "", fechar, el("b", "", "🔑 Painel do Mediador"), el("p", "", texto), logado ? campo : "", erro, el("div", "pmk-bts", carteira, liberar));
+    caixaKey = el("div", "", fechar, el("b", "", "🔑 Painel do Mediador"), el("p", "", texto), campo, erro, el("div", "pmk-bts", carteira, liberar));
     caixaKey.id = "pm-key";
     document.body.append(caixaKey);
+    setTimeout(() => campo.focus(), 50);
 }
 
 /** pergunta para o servidor se a key vale; liga ou desliga o painel */
@@ -5244,7 +5255,7 @@ async function conferirLicenca() {
         try {
             logado = await ambiente.ligada();
             if (logado) st = await ambiente.api("GET", "/api/licenca");
-            else texto = "Entre na carteira e cole sua key (1, 7 ou 30 dias) para usar o painel.";
+            else texto = "Cole sua key (1, 7 ou 30 dias) e toque em Liberar: ela libera o painel, a carteira e o site.";
         } catch (e: any) {
             // servidor ainda sem a key (versão antiga rodando): não trava ninguém
             if (e?.code === "ROTA") st = { valida: true, livre: true, ate: null, velho: true } as any;

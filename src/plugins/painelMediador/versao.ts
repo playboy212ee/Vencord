@@ -1,1 +1,1 @@
-export const VERSAO = "2026.12.07-2";
+export const VERSAO = "2026.12.07-3";

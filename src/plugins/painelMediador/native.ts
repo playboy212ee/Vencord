@@ -90,6 +90,21 @@ export async function carteiraConferirCodigo(_: IpcMainInvokeEvent, conta: strin
     return contaValida(conta) ? conferir(conta) : "invalido";
 }
 
+/** cola a key direto (sem conectar antes): o servidor cria a carteira e devolve o login, que guardamos aqui.
+ *  Devolve a resposta do servidor ({ valida, ate, livre, dias } ou { erro }) para a página mostrar. */
+export async function carteiraResgatarKey(_: IpcMainInvokeEvent, conta: string, key: string): Promise<Resposta> {
+    if (!contaValida(conta)) return { status: 400, json: { erro: { code: "CONTA", mensagem: "Abra o Discord e tente de novo." } } };
+    if (!safeStorage.isEncryptionAvailable()) return { status: 400, json: { erro: { mensagem: "O Windows não liberou o cofre para guardar o login" } } };
+    const r = await chamar("POST", "/api/key/resgatar", { key: String(key ?? ""), discordId: conta, dispositivo: hostname() });
+    if (r.status === 200 && r.json?.token) {
+        (await lerLogins())[conta] = safeStorage.encryptString(r.json.token).toString("base64");
+        await gravarLogins();
+        const { token, ...resto } = r.json; // o login fica só aqui; não volta para a página
+        return { status: 200, json: resto };
+    }
+    return r;
+}
+
 /** chamada comum da carteira; só caminhos /api/ do nosso servidor */
 export async function carteiraApi(_: IpcMainInvokeEvent, conta: string, metodo: "GET" | "POST", caminho: string, corpo?: unknown): Promise<Resposta> {
     if (!contaValida(conta) || (metodo !== "GET" && metodo !== "POST") || !/^\/api\/[\w\-/]+(\?[^#\s]*)?$/.test(caminho)) return { status: 400, json: null };
