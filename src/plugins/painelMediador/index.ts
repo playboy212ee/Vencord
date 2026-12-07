@@ -1094,6 +1094,7 @@ function ehVitoria(m: any): boolean {
 /* Bots que confirmam o Pix só com imagem (ex: Quebrada AutoMed): o jogador escreve "pago Fulano" e o bot reage com ✔ */
 const PAGO_RE = /^\s*(pago|paguei|pg|pix feito)(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])(pago|paguei|pg)\s*$/iu; // "pago Fulano" ou "Fulano pg"
 const COBRANCA_RE = /como confirmar (o )?seu pagamento|valor a ser pago/i; // cartão que esse bot manda quando a partida fecha
+const ENCERRANDO_RE = /partida est[aá] sendo encerrad|a partida foi encerrad|partida encerrada/i; // bot avisando que a partida acabou -> limpa o canal
 const SALA_RE = /pagamento confirmado|sala (foi )?(criada|liberada|iniciada)|partida iniciando/i;
 const CHECK_RE = /check|certo|confirm|verific|aprov|✅|✔|☑/i;
 const ditos = new Map<string, string>(); // mensagem "pago ..." -> quem disse que pagou
@@ -1211,6 +1212,8 @@ function recuperarVitoria(channelId: string, msgs: any[]) {
 }
 function processarFila(m: any) {
     const canal: any = ChannelStore.getChannel(m.channel_id);
+    // o bot avisou que a partida está sendo encerrada: limpa todas as etiquetas do canal
+    if (m.author?.bot && ENCERRANDO_RE.test(textoDoBot(m))) { fecharCanal(m.channel_id, "partida encerrada"); return; }
     if (!ehFila(canal)) {
         // canal com nome diferente, mas o bot está mandando coisa de fila -> passa a contar
         const t = (textoDasEmbeds(m) + "\n" + textoDosComponentes(m.components).join("\n")).toLowerCase();
