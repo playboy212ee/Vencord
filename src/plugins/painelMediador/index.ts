@@ -25,7 +25,7 @@ import { definePluginSettings } from "@api/Settings";
 import { checkForUpdates, update } from "@utils/updater";
 import { insertTextIntoChatInputBox, sendMessage } from "@utils/discord";
 import definePlugin, { IconComponent, OptionType, PluginNative } from "@utils/types";
-import { abrirCarteira, type Ambiente, CARTEIRA_CSS, type CobrancaSala, configurarSala, configurarVitoria, confirmarPix, dinheiro, ErroApi, FINAIS, type FilaParaPagar, motivoDoPix, type Pagamento, pagarFilas, verPix } from "./carteiraJanela";
+import { abrirCarteira, type Ambiente, CARTEIRA_CSS, type CobrancaSala, configurarSala, configurarVitoria, confirmarPix, dinheiro, ErroApi, FINAIS, type FilaParaPagar, motivoDoPix, type Pagamento, pagarFilas, pedirJunta, verPix } from "./carteiraJanela";
 import { conferirPrint, type Laudo } from "./prints";
 import { lerModo, type Modo, porEmojis, regraVale, semDados, semMencoes, TIPOS_REGRA, type TipoRegra } from "./regrasIA";
 import { diferencas, lerCobranca, lerRecebido, type Recebido, referencia } from "./recebidos";
@@ -1707,6 +1707,20 @@ function registrarPix(p: Pagamento) {
         salvarHistorico(); salvarFilas(); atualizar();
     } else marcarPago(p.fila_canal, p.valor_cents / 100, p.id, !terminou);
 }
+
+/** pedido de carteira junta que chegou: avisa uma vez (aceitar é na carteira, aba Junta) */
+const juntaAvisada = new Set<number>();
+async function conferirPedidosJunta() {
+    if (!await ambiente.ligada().catch(() => false)) return;
+    const st = await ambiente.api("GET", "/api/junta").catch(() => null);
+    for (const x of st?.recebidos ?? []) {
+        if (juntaAvisada.has(x.id)) continue;
+        juntaAvisada.add(x.id);
+        log(`${x.de} pediu para juntar a carteira`);
+        showToast({ text: `${x.de} quer juntar a carteira com você. Abra a carteira → aba Junta para aceitar`, variant: "success" });
+    }
+}
+let relogioJunta: any = null;
 
 /** filas marcadas PAGO por um Pix da carteira de outra partida (tópico reaproveitado): tira a marca para a fila voltar a "Pagar" */
 async function limparPagosDeOutraPartida() {
@@ -4980,6 +4994,16 @@ export default definePlugin({
             // botão direito no jogador dentro de uma fila: aviso de W.O.
             const cid = props?.channel?.id ?? SelectedChannelStore.getChannelId(), u = props?.user;
             if (cid && u && !u.bot && u.id !== minhaConta() && ehFila(ChannelStore.getChannel(cid))) children.push(itemWo(cid, u.id));
+            // carteira junta: pede para pagar do mesmo saldo (a outra pessoa aceita na carteira dela)
+            if (u && !u.bot && u.id !== minhaConta()) children.push(React.createElement(Menu.MenuItem, {
+                id: "pm-junta", label: "💼 Juntar carteira",
+                action: async () => {
+                    try {
+                        if (!await ambiente.ligada()) { showToast({ text: "Entre na carteira primeiro (abra a carteira do plugin)", variant: "critical" }); return; }
+                        showToast({ text: await pedirJunta(ambiente, u.id), variant: "success" });
+                    } catch (e: any) { showToast({ text: e?.message ?? "Não deu para pedir", variant: "critical" }); }
+                }
+            }));
         },
         "user-profile-actions": menuGolpe,
         // botão direito no canal -> Regras da IA; na mensagem -> Responder com IA
@@ -5150,6 +5174,8 @@ export default definePlugin({
         ligarAtalhos();
         desenharProxima();
         relogioProxima = setInterval(seguro("próxima fila", desenharProxima), 3000);
+        setTimeout(() => conferirPedidosJunta().catch(() => { }), 20_000);
+        relogioJunta = setInterval(() => conferirPedidosJunta().catch(() => { }), 3 * 60_000);
         setTimeout(seguro("pague aqui aberto", conferirPagueAqui), 4000);
         setTimeout(verificarCanais, 5000);
         // PAGO que ficou de outra partida do mesmo tópico (antes da correção): confere e tira
@@ -5183,6 +5209,7 @@ export default definePlugin({
         desligarComandos();
         desligarAtalhos();
         clearInterval(relogioProxima);
+        clearInterval(relogioJunta);
         btProxima?.remove(); btProxima = null;
         estiloCores?.remove();
         estiloCores = null;

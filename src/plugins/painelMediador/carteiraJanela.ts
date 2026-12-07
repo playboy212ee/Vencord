@@ -424,7 +424,7 @@ function linhaPix(amb: Ambiente, p: Pagamento, aberto = false, recarregar?: () =
     const d = el("details", "pmc-pix");
     d.open = aberto;
     const resumo = el("summary", "",
-        el("div", "pmc-pix-quem", el("b", "", p.jogador_nome), el("div", "pmc-sub", [p.tipo === "REEMBOLSO" && "reembolso", p.fila_nome, andamento ? `há ${faz(p.criado)}` : quando(p.criado)].filter(Boolean).join(" · "))),
+        el("div", "pmc-pix-quem", el("b", "", p.jogador_nome), el("div", "pmc-sub", [p.tipo === "REEMBOLSO" && "reembolso", (p as any).mediador && meuNome && (p as any).mediador !== meuNome && `por ${(p as any).mediador}`, p.fila_nome, andamento ? `há ${faz(p.criado)}` : quando(p.criado)].filter(Boolean).join(" · "))),
         el("b", "pmc-num", dinheiro(p.valor_cents)),
         el("span", `pmc-st pmc-st-${andamento ? "and" : p.status.toLowerCase()}`, STATUS[p.status] ?? p.status));
     const dentro = el("div", "pmc-pix-mais", el("div", "pmc-sub", `${p.chave_tipo} ${p.chave}`),
@@ -457,7 +457,9 @@ function linhaPix(amb: Ambiente, p: Pagamento, aberto = false, recarregar?: () =
 }
 
 /* ================= carteira ================= */
-type Aba = "inicio" | "enviar" | "pix" | "lotes" | "reembolso" | "aparelhos";
+type Aba = "inicio" | "enviar" | "pix" | "lotes" | "reembolso" | "junta" | "aparelhos";
+/** carteira junta: o nome desta carteira (Pix feito pela outra mostra "por fulana") */
+let meuNome = "";
 /** quanto sai de taxa num envio (os itens de um envio saem pela mesma conta). saldos: [nova, principal], atualizados */
 function taxaDoEnvio(me: any, valores: number[], saldos?: number[]) {
     const cn = me.contaNova;
@@ -472,7 +474,13 @@ function taxaDoEnvio(me: any, valores: number[], saldos?: number[]) {
 }
 const centavos = (c: number) => `${String(Math.round(c * 10) / 10).replace(".", ",")} ${c === 1 ? "centavo" : "centavos"}`;
 
-const ABAS: [Aba, string][] = [["inicio", "Saldo"], ["enviar", "Enviar"], ["pix", "Pix"], ["lotes", "Lotes"], ["reembolso", "Reembolsar"], ["aparelhos", "Aparelhos"]];
+const ABAS: [Aba, string][] = [["inicio", "Saldo"], ["enviar", "Enviar"], ["pix", "Pix"], ["lotes", "Lotes"], ["reembolso", "Reembolsar"], ["junta", "Junta"], ["aparelhos", "Aparelhos"]];
+
+/** pede para juntar a carteira com essa pessoa do Discord (ela aceita na carteira dela) */
+export async function pedirJunta(amb: Ambiente, discordId: string): Promise<string> {
+    const r = await amb.api("POST", "/api/junta/pedir", { discordId });
+    return r?.repetido ? `Você já pediu para ${r.com}. Falta ela aceitar na carteira dela.` : `Pedido enviado para ${r?.com}. Ela precisa aceitar na carteira dela (aba Junta).`;
+}
 
 export async function abrirCarteira(amb: Ambiente, op: { aba?: Aba; fila?: Fila | null; jogadores?: Partial<Destino>[]; valorCents?: number; } = {}) {
     const j = janela("pmc-grande");
@@ -501,6 +509,8 @@ export async function abrirCarteira(amb: Ambiente, op: { aba?: Aba; fila?: Fila 
     const TELAS: Record<Aba, (atual: () => boolean) => Promise<HTMLElement>> = {
         async inicio(atual) {
             const [me, ext] = await Promise.all([amb.api("GET", "/api/me"), amb.api("GET", "/api/extrato?limit=30")]);
+            meuNome = me.nome ?? "";
+            const jt = me.junta;
             const valor = el("input", "pmc-in");
             valor.placeholder = "Valor, ex: 50,00";
             valor.inputMode = "decimal";
@@ -520,6 +530,7 @@ export async function abrirCarteira(amb: Ambiente, op: { aba?: Aba; fila?: Fila 
             return el("div", "",
                 el("div", "pmc-saldo", dinheiro(me.saldoCents)),
                 el("div", "pmc-sub", me.emAndamento.quantidade ? `${me.emAndamento.quantidade} Pix saindo · ${dinheiro(me.emAndamento.cents)} reservados` : "disponível"),
+                jt && el("div", "pmc-sub", `Carteira junta com ${jt.com}: ${dinheiro(jt.minhaParteCents)} seu + ${dinheiro(jt.parteDelaCents)} dela`),
                 (me.travado || me.motivoPausa) && el("div", "pmc-aviso", me.travado ? `Carteira travada: ${me.travado}` : `Pagamentos pausados: ${me.motivoPausa}`),
                 cn && el("div", "pmc-sub", `${dinheiro(cn.saldoPrincipalCents)} na conta normal · ${dinheiro(cn.saldoCents)} na de Pix pequenos`),
                 el("div", "pmc-linha pmc-dep", valor, cn ? conta : "", depositar),
@@ -529,7 +540,7 @@ export async function abrirCarteira(amb: Ambiente, op: { aba?: Aba; fila?: Fila 
                 me.taxas?.mediaPorPixCents != null && el("div", "pmc-sub", `Média de ${centavos(me.taxas.mediaPorPixCents)} por Pix (${me.taxas.pixQuantidade} Pix).`),
                 area,
                 el("h3", "", "Extrato"),
-                ext.length ? el("div", "", ...ext.map((x: any) => el("div", "pmc-ext", el("div", "", x.descricao ?? x.tipo, el("div", "pmc-sub", quando(x.criado))), el("b", `pmc-num ${x.valor_cents > 0 ? "pmc-bom" : ""}`, dinheiro(x.valor_cents)))))
+                ext.length ? el("div", "", ...ext.map((x: any) => el("div", "pmc-ext", el("div", "", x.descricao ?? x.tipo, el("div", "pmc-sub", [jt && x.mediador && (x.mediador === meuNome ? "sua carteira" : `carteira de ${x.mediador}`), quando(x.criado)].filter(Boolean).join(" · "))), el("b", `pmc-num ${x.valor_cents > 0 ? "pmc-bom" : ""}`, dinheiro(x.valor_cents)))))
                     : el("div", "pmc-sub", "Nada por aqui ainda. Faça o primeiro depósito."));
         },
         async pix(atual) {
@@ -541,6 +552,7 @@ export async function abrirCarteira(amb: Ambiente, op: { aba?: Aba; fila?: Fila 
             de.type = ate.type = "date";
             de.title = "De"; ate.title = "Até";
             const lista = el("div");
+            if (!meuNome) amb.api("GET", "/api/me").then((me: any) => { meuNome = me?.nome ?? ""; }).catch(() => { });
             const buscar = async () => {
                 const p = new URLSearchParams({ limit: "100", grupo: grupo.value, q: q.value.trim(), de: de.value, ate: ate.value });
                 for (const [k, v] of [...p]) if (!v) p.delete(k);
@@ -615,6 +627,38 @@ export async function abrirCarteira(amb: Ambiente, op: { aba?: Aba; fila?: Fila 
                     confirmarPix(amb, "REEMBOLSO", op.fila ?? null, itens);
                 }));
         },
+        async junta() {
+            const st = await amb.api("GET", "/api/junta");
+            const msg = el("div", "pmc-sub");
+            const acao = (rotulo: string, cls: string, fn: () => Promise<any>) => botao(rotulo, cls, b => ocupado(b, "…", async () => {
+                try { await fn(); mostrar("junta"); } catch (e) { msg.className = "pmc-erro"; msg.textContent = msgErro(e); }
+            }));
+            const partes: (HTMLElement | false)[] = [
+                el("p", "", "Carteira junta: você e outra pessoa pagam do mesmo saldo. As duas precisam aceitar. Quando o seu saldo não dá, o que falta sai da carteira da outra, e as duas veem os Pix e o extrato, com o nome de quem fez."),
+            ];
+            if (st.ativa) {
+                const a = st.ativa;
+                partes.push(
+                    el("div", "pmc-saldo", dinheiro(a.minhaParteCents + a.parteDelaCents)),
+                    el("div", "pmc-sub", `Junta com ${a.com} desde ${quando(a.desde)}`),
+                    el("div", "pmc-sub", `${dinheiro(a.minhaParteCents)} é seu · ${dinheiro(a.parteDelaCents)} é de ${a.com}`),
+                    el("div", "pmc-sub", "Se desfizer, cada uma fica com a sua parte. Qualquer uma das duas pode desfazer."),
+                    confirmar2("Desfazer carteira junta", `Desfazer de verdade? Clique de novo`, () => amb.api("POST", "/api/junta/desfazer", {}).then(() => mostrar("junta")).catch(e => { msg.className = "pmc-erro"; msg.textContent = msgErro(e); })));
+            } else {
+                const id = el("input", "pmc-in");
+                id.placeholder = "ID do Discord da pessoa (botão direito nela → Copiar ID)";
+                partes.push(
+                    ...st.recebidos.map((x: any) => el("div", "pmc-ext", el("div", "", el("b", "", `${x.de} quer juntar a carteira com você`), el("div", "pmc-sub", quando(x.criado))),
+                        el("div", "pmc-linha", acao("Recusar", "pmc-sec", () => amb.api("POST", `/api/junta/${x.id}/recusar`, {})), acao("Aceitar", "pmc-pri", () => amb.api("POST", `/api/junta/${x.id}/aceitar`, {}))))),
+                    ...st.enviados.map((x: any) => el("div", "pmc-ext", el("div", "", `Esperando ${x.para} aceitar`, el("div", "pmc-sub", quando(x.criado))),
+                        acao("Cancelar", "pmc-sec", () => amb.api("POST", `/api/junta/${x.id}/cancelar`, {})))),
+                    el("h3", "", "Pedir para juntar"),
+                    el("div", "pmc-linha", id, acao("Pedir", "pmc-pri", async () => { msg.className = "pmc-sub"; msg.textContent = await pedirJunta(amb, id.value.trim()); })),
+                    el("div", "pmc-sub", "Mais fácil: botão direito na pessoa no Discord → Juntar carteira. Ela precisa ter entrado na carteira pelo plugin pelo menos uma vez."));
+            }
+            partes.push(msg);
+            return el("div", "", ...partes.filter(Boolean) as HTMLElement[]);
+        },
         async aparelhos() {
             const r: any[] = await amb.api("GET", "/api/sessoes");
             return el("div", "", el("p", "", "Computadores ligados nesta conta. Todos mostram o mesmo saldo e o mesmo painel."),
@@ -643,6 +687,15 @@ export async function abrirCarteira(amb: Ambiente, op: { aba?: Aba; fila?: Fila 
     };
 
     await mostrar(op.aba ?? "inicio");
+}
+
+/** botão que pede o segundo clique para confirmar */
+function confirmar2(rotulo: string, pergunta: string, fn: () => void) {
+    let armado = 0;
+    return botao(rotulo, "pmc-perigo", b => {
+        if (Date.now() - armado > 4000) { armado = Date.now(); b.textContent = pergunta; setTimeout(() => { if (b.isConnected && Date.now() - armado >= 4000) b.textContent = rotulo; }, 4100); return; }
+        b.textContent = "…"; fn();
+    });
 }
 
 export const CARTEIRA_CSS = `
