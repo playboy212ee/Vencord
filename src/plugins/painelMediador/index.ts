@@ -489,6 +489,7 @@ interface Fila {
     gelo?: "infinito" | "normal";
     linha?: string;                                  // "3v3 Mobile ( Full Ump e Xm8 )"
     val?: number;                                    // "Recebe: R$ 2,00" do bot
+    valEm?: number;                                  // hora do cartão de onde veio o valor (vale o mais novo)
     pagos?: string[];                                // "pago fulano" que o bot confirmou com ✔ (bot que só manda imagem)
     cobrar?: { c: number; em: number; };             // quanto cada um tem que pagar (centavos)
     jogo?: number;                                   // os dois pagaram: a partida começou nessa hora
@@ -995,8 +996,14 @@ const nomeDe = (id: string, guildId?: string): string | undefined => {
 /** cartão do bot: quanto o vencedor recebe e quem são os 2 jogadores */
 function lerCartao(m: any, f: Fila, canal: any): boolean {
     let mudou = false;
-    const x = !f.val && RECEBE_RE.exec(textoDaMensagem(m, false));
-    if (x) { f.val = parseFloat(x[1].replace(/\./g, "").replace(",", ".")); mudou = true; }
+    // sempre o cartão mais novo: no tópico reaproveitado, o valor da partida anterior não pode ficar preso
+    const x = RECEBE_RE.exec(textoDaMensagem(m, false));
+    const quando = m.timestamp ? Date.parse(m.timestamp) || Date.now() : Date.now();
+    if (x && quando >= (f.valEm ?? 0)) {
+        const v = parseFloat(x[1].replace(/\./g, "").replace(",", "."));
+        if (v !== f.val) { if (f.val) log(`#${canal?.name}: valor da fila mudou de ${f.val} para ${v} (cartão novo)`); f.val = v; mudou = true; }
+        f.valEm = quando;
+    }
     if (!f.modo || !f.gelo) {
         const t = lerModo(textoDoBot(m));
         if (!f.modo && t.modo) { f.modo = t.modo; f.linha = t.linha; mudou = true; }
