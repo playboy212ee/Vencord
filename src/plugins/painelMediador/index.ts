@@ -852,10 +852,10 @@ const mmss = (ms: number) => {
     return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 };
 
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, txt?: string) {
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, ...filhos: (Node | string | null | undefined | false)[]) {
     const e = document.createElement(tag);
     if (cls) e.className = cls;
-    if (txt != null) e.textContent = txt;
+    e.append(...filhos.filter((f): f is Node | string => f != null && f !== false));
     return e;
 }
 
@@ -1749,7 +1749,7 @@ async function limparPagosDeOutraPartida() {
         }
         await new Promise(r => setTimeout(r, 300)); // sem pressa: não sobrecarrega o servidor
     }
-    if (tiradas.length) showToast({ text: `${tiradas.length} fila(s) estavam como PAGO com Pix de outra partida. Tirei a marca: confira a aba Pagar`, variant: "critical" });
+    if (tiradas.length) showToast({ text: `${tiradas.length} fila(s) estavam como PAGO com Pix de outra partida. Tirei a marca: confira "Para pagar" no painel`, variant: "critical" });
 }
 
 /** sem resposta, ou o Discord fechou no meio do envio: pergunta ao servidor se o Pix existe */
@@ -2615,14 +2615,18 @@ function calcularAvisos(): Aviso[] {
 const alertados: Record<string, number> = {};
 let popupAlerta: HTMLDivElement | null = null;
 
+// sem acento: "renovação" escrito de outro jeito (ou com ç/ã montados diferente) também conta
+const semAcento = (t: string) => t.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 function ehPagueAqui(canal: any): boolean {
-    const nome = (canal?.name ?? "").toLowerCase();
-    return !!nome && lista(settings.store.palavrasPagueAqui).some(p => nome.includes(p));
+    const nome = semAcento(canal?.name ?? "");
+    return !!nome && lista(settings.store.palavrasPagueAqui).some(p => nome.includes(semAcento(p)));
 }
 
 function sirene() {
     try {
         const ctx = new AudioContext();
+        // sem clique recente o Discord pode deixar o som "pausado": pede para tocar mesmo assim
+        if (ctx.state === "suspended") ctx.resume().catch(e => log("sirene pausada", e));
         const o = ctx.createOscillator(), g = ctx.createGain();
         o.type = "sawtooth";
         g.gain.value = 0.06;
@@ -2665,6 +2669,7 @@ function alertaPagueAqui(canal: any) {
 /** canal de renovação que já existia fechado e abriu para você (pelo canal ou por cargo) */
 const vePagueAqui: Record<string, boolean> = {};
 let pagueConferido = false;
+const orgsPague = new Set<string>();
 function conferirPagueAqui() {
     if (!settings.store.alertaPagueAqui) return;
     for (const gid of Object.keys(GuildStore.getGuilds())) {
@@ -2672,10 +2677,12 @@ function conferirPagueAqui() {
         for (const c of Object.values(ChannelStore.getMutableGuildChannelsForGuild(gid) ?? {}) as any[]) {
             if (c?.type === 4 || !ehPagueAqui(c)) continue; // categoria não conta
             const ve = PermissionStore.can(PermissionsBits.VIEW_CHANNEL, c);
-            // só avisa quando ERA fechado e abriu (na primeira passada só anota)
-            if (pagueConferido && ve && vePagueAqui[c.id] === false) alertaPagueAqui(c);
+            // só avisa quando ERA fechado (ou nem aparecia) e abriu; na primeira passada só anota
+            // org que acabou de carregar: só anota (não dispara por tudo que já estava aberto)
+            if (pagueConferido && ve && vePagueAqui[c.id] !== true && orgsPague.has(gid)) alertaPagueAqui(c);
             vePagueAqui[c.id] = ve;
         }
+        orgsPague.add(gid);
     }
     pagueConferido = true;
 }
@@ -2857,14 +2864,9 @@ function cssDoTema(cor?: string): string {
     const t = textoPara(a), mix = (p: number, b: string) => `color-mix(in srgb, ${a} ${p}%, ${b})`;
     return `
 .pm-novo, .pm-caixa { background: ${mix(9, "#15131b")} !important; }
-.pm-novo .pm-aba { color: ${mix(40, "#a49eb5")} !important; }
-.pm-novo .pm-aba[aria-selected=true], .pm-mais { background: ${mix(20, "#1a1722")} !important; }
-.pm-novo .pm-aba[aria-selected=true] { color: #fff !important; }
-.pm-mais { color: ${mix(60, "#fff")} !important; }
-.pm-novo .pm-acoes button { background: ${mix(28, "#2a2633")} !important; }
-.pm-novo .pm-acoes button:hover { background: ${mix(40, "#2a2633")} !important; }
-.pm-novo .pm-acoes .pm-pri { background: ${a} !important; color: ${t} !important; }
-.pm-novo .pm-acoes .pm-pri:hover { background: ${mix(80, "#fff")} !important; }
+.pm-novo .pm-b.pm-pri { background: ${a} !important; border-color: ${a} !important; color: ${t} !important; }
+.pm-novo .pm-b.pm-pri:hover { background: ${mix(80, "#fff")} !important; }
+.pm-novo .pm-ln:hover { background: ${mix(10, "#ffffff0a")} !important; }
 .pm-topo > span:first-child, .pm-res-tit { color: ${mix(55, "#fff")} !important; }
 .pm-cont { background: ${a} !important; color: ${t} !important; }
 .pm-ativas, .pm-caixa-rap, .pm-res { border-color: ${mix(55, "transparent")} !important; }
@@ -3207,7 +3209,7 @@ function posicionar(pos: { x: number; y: number; } | null) {
 function ligarArrasto(r: HTMLDivElement) {
     r.addEventListener("mousedown", ev => {
         const topo = (ev.target as HTMLElement).closest(".pm-topo");
-        if (!topo || ev.button !== 0 || (ev.target as HTMLElement).closest("button:not(.pm-aba), .pm-logbt")) return;
+        if (!topo || ev.button !== 0 || (ev.target as HTMLElement).closest("button, .pm-logbt")) return;
         const caixa = r.getBoundingClientRect();
         const dx = ev.clientX - caixa.left, dy = ev.clientY - caixa.top;
         const x0 = ev.clientX, y0 = ev.clientY;
@@ -3431,11 +3433,13 @@ function caixaTickets() {
     return caixa;
 }
 
-/* ---------- painel pequeno: abas Pagar, Telas e Avisos; os botões ficam só na linha aberta ---------- */
+/* ---------- painel limpo: um cartão com as seções Para pagar, Telas e Avisos (seção vazia some) ---------- */
 type Aba = "pagar" | "telas" | "avisos";
-const ABAS: [Aba, string, string][] = [["pagar", "Pagar", "#46d98b"], ["telas", "Telas", "#a78bfa"], ["avisos", "Avisos", "#f6c453"]];
+const ABAS: [Aba, string, string][] = [["pagar", "Para pagar", "#46d98b"], ["telas", "Telas", "#a78bfa"], ["avisos", "Avisos", "#f6c453"]];
+// botões que ficam só com ícone/letra (o nome inteiro vai na dica)
+const CURTO: Record<string, string> = { "Já paguei": "✓", "Lido": "✓", "Win": "W", "W.O.": "WO" };
 interface LinhaPainel { id: string; valor: string; nome: string; min: number | null; dica?: string; texto?: string; ir(): void; botoes: [string, string, () => void][]; }
-let aba: Aba | undefined, linhaAberta = "", encolhido = false, mais = false, sigLinhas = "";
+let encolhido = false, mais = false, sigLinhas = "";
 
 const numeroCurto = (nome: string) => SO_VALOR_RE.test(nome.toLowerCase()) || SO_PAGAR_RE.test(nome) ? "" : numeroDaFila(nome);
 const juntar = (...t: (string | undefined)[]) => t.filter(Boolean).join(" · ");
@@ -3479,63 +3483,77 @@ function linhasDoPainel(avisos: Aviso[]): Record<Aba, LinhaPainel[]> {
 const assinaturaLinhas = (l: Record<Aba, LinhaPainel[]>) => JSON.stringify(l);
 
 function caixaPainel(linhas: Record<Aba, LinhaPainel[]>): HTMLElement {
-    aba ??= ABAS.find(([k]) => linhas[k].length)?.[0];
-    const atual = aba ?? "telas", caixa = el("div", "pm-novo"), topo = el("div", "pm-topo pm-abas");
     const bt = (txt: string, cls: string, fn: () => void, dica = "") => {
         const b = el("button", cls, txt);
         b.title = dica;
         b.onclick = ev => { ev.stopPropagation(); fn(); };
         return b;
     };
-    for (const [k, nome, cor] of ABAS) {
-        const b = bt(nome, "pm-aba", () => { aba = k; linhaAberta = ""; encolhido = false; desenharPainel(); });
-        b.append(el("b", linhas[k].length ? "" : "pm-zero", String(linhas[k].length)));
-        b.style.setProperty("--c", cor);
-        b.setAttribute("aria-selected", String(k === atual && !encolhido));
-        topo.append(b);
+    const total = ABAS.reduce((n, [k]) => n + linhas[k].length, 0);
+    // nada pendente: só uma pílula (dá para arrastar pelo mesmo lugar)
+    if (!total && !mais) {
+        const p = el("div", "pm-novo pm-emdia");
+        const topo = el("div", "pm-topo", el("i", "pm-dot"), el("span", "", "Tudo em dia"));
+        topo.append(bt("⋯", "pm-ic", () => { mais = true; desenharPainel(); }, "Carteira, resumo e filas ativas"));
+        p.append(topo);
+        return p;
     }
-    topo.append(bt("⋯", "pm-mini", () => { mais = !mais; desenharPainel(); }, "Carteira, resumo e filas ativas"),
-        bt(encolhido ? "▾" : "▴", "pm-mini", () => { encolhido = !encolhido; desenharPainel(); }, encolhido ? "Mostrar a lista" : "Esconder a lista"));
+    const caixa = el("div", "pm-novo");
+    const topo = el("div", "pm-topo", el("i", "pm-dot"), el("span", "", "Painel"), el("b", "pm-n", String(total)));
+    topo.append(bt(encolhido ? "▾" : "▴", "pm-ic", () => { encolhido = !encolhido; desenharPainel(); }, encolhido ? "Mostrar a lista" : "Esconder a lista"));
     caixa.append(topo);
-    if (mais) {
-        const l = el("div", "pm-mais"), copiar = bt("log", "", () => navigator.clipboard.writeText([`${TAG} ${navigator.userAgent}`, ...logs].join("\n")).then(
-            () => { copiar.textContent = "copiado"; setTimeout(() => { copiar.textContent = "log"; }, 1500); }, e => log("erro ao copiar log", e)), "Copiar log de erros");
-        l.append(bt("carteira", "", abrirMinhaCarteira, "Saldo, depósito, Pix e reembolso"), bt("resumo", "", abrirResumo, "Resumo do dia (Ctrl+Alt+R)"),
-            bt("pagar várias", "", () => pagarFilas(ambiente, filasParaPagar()).catch(e => log("erro ao pagar filas", e)), "Escolher filas e pagar com a carteira"), copiar);
-        caixa.append(l);
-    }
-    if (encolhido) return caixa;
-    const corpo = el("div", "pm-linhas"), lst = linhas[atual];
-    if (!lst.length) corpo.append(el("div", "pm-nada", { pagar: "Nenhuma fila para pagar", telas: "Nenhuma tela pendente", avisos: "Nenhum aviso" }[atual]));
-    const aberta = lst.find(x => x.id === linhaAberta) ?? lst[0];
-    for (const x of lst) {
-        const item = el("div", x === aberta ? "pm-ln-aberta" : "");
-        item.style.setProperty("--c", x.min == null ? "#aea4c4" : x.min >= 8 ? "#ff7b7b" : x.min >= 4 ? "#f6c453" : "#46d98b");
-        const l = bt("", "pm-ln", () => { linhaAberta = x.id; x.ir(); desenharPainel(); }, juntar("Ir para a fila", x.dica));
-        l.append(el("b", "", x.valor), el("span", "", x.nome), el("i", "", x.min == null ? "no prazo" : `${x.min} min`));
-        item.append(l);
-        if (x === aberta) {
-            if (x.texto) item.append(el("div", "pm-ln-txt", x.texto));
-            const acoes = el("div", "pm-acoes");
-            for (const [t, cls, fn] of x.botoes) acoes.append(bt(t, cls, fn, t === "✕" ? "Tirar da lista" : ""));
-            item.append(acoes);
+    if (!encolhido) for (const [k, nome, cor] of ABAS) {
+        const lst = linhas[k];
+        if (!lst.length) continue;
+        const sec = el("div", "pm-sec");
+        sec.style.setProperty("--c", cor);
+        sec.append(el("div", "pm-sec-tit", el("i", "pm-dot"), el("span", "", nome), el("b", "pm-n", String(lst.length))));
+        const corpo = el("div", "pm-linhas");
+        corpo.dataset.k = k;
+        for (const x of lst) {
+            // clicar na fila não faz nada: só os botões agem (a setinha vai para a fila)
+            const item = el("div", "pm-ln");
+            item.style.setProperty("--u", x.min == null ? "#5f5f68" : x.min >= 8 ? "#ff6b6b" : x.min >= 4 ? "#f6c453" : "#46d98b");
+            item.title = juntar(x.dica, x.texto);
+            const quando = x.min == null ? "no prazo" : x.min === 0 ? "agora" : `há ${x.min} min`;
+            item.append(el("div", "pm-ln-info",
+                el("div", "pm-ln-l1", el("b", "", x.valor), el("span", "", x.nome)),
+                el("div", "pm-ln-l2", el("em", "", quando), x.texto ? " · " + x.texto : "")));
+            const bts = el("div", "pm-ln-bts");
+            const [pri, ...resto] = x.botoes;
+            for (const [t, , fn] of resto) bts.append(bt(CURTO[t] ?? t, "pm-b pm-extra" + (t === "✕" || CURTO[t] === "✓" ? " pm-quad" : ""), fn, t === "✕" ? "Tirar da lista" : t));
+            bts.append(bt("→", "pm-b pm-extra pm-quad", x.ir, "Ir para a fila"));
+            if (pri) bts.append(bt(pri[0], "pm-b pm-pri", pri[2], pri[0]));
+            item.append(bts);
+            corpo.append(item);
         }
-        corpo.append(item);
+        sec.append(corpo);
+        caixa.append(sec);
     }
-    caixa.append(corpo);
+    if (!encolhido || mais) {
+        const copiar = bt("log", "pm-ic pm-txt", () => navigator.clipboard.writeText([`${TAG} ${navigator.userAgent}`, ...logs].join("\n")).then(
+            () => { copiar.textContent = "copiado"; setTimeout(() => { copiar.textContent = "log"; }, 1500); }, e => log("erro ao copiar log", e)), "Copiar log de erros");
+        caixa.append(el("div", "pm-rodape",
+            bt("💼 Carteira", "pm-ic pm-txt", abrirMinhaCarteira, "Saldo, depósito, Pix e reembolso"),
+            el("span", "pm-esp"),
+            bt("📊", "pm-ic", abrirResumo, "Resumo do dia (Ctrl+Alt+R)"),
+            bt("⇉", "pm-ic", () => pagarFilas(ambiente, filasParaPagar()).catch(e => log("erro ao pagar filas", e)), "Pagar várias filas com a carteira"),
+            copiar,
+            bt("⋯", "pm-ic" + (mais ? " pm-on" : ""), () => { mais = !mais; desenharPainel(); }, "Filas ativas")));
+    }
     return caixa;
 }
 
 const desenharPainel = seguro("desenharPainel", () => {
     if (!raiz) return;
-    const avisos = calcularAvisos(), linhas = linhasDoPainel(avisos), rolagem = raiz.querySelector(".pm-linhas")?.scrollTop ?? 0;
+    const avisos = calcularAvisos(), linhas = linhasDoPainel(avisos), rolagem: Record<string, number> = {};
+    raiz.querySelectorAll<HTMLElement>(".pm-linhas").forEach(c => { rolagem[c.dataset.k ?? ""] = c.scrollTop; });
     sigAvisos = assinaturaAvisos(avisos);
     sigAtivas = assinaturaAtivas();
     sigLinhas = assinaturaLinhas(linhas);
     raiz.replaceChildren(...(versaoNova ? [caixaAtualizar()] : []), ...(semLogin && settings.store.sincronizar && !semLoginOculto.includes(contaPainel) ? [caixaConectar()] : []),
         caixaPainel(linhas), ...(mais && sigAtivas ? [caixaAtivas()] : []));
-    const corpo = raiz.querySelector(".pm-linhas");
-    if (corpo) corpo.scrollTop = rolagem;
+    raiz.querySelectorAll<HTMLElement>(".pm-linhas").forEach(c => { c.scrollTop = rolagem[c.dataset.k ?? ""] ?? 0; });
     if (settings.store.tickets && tickets.length) raiz.append(caixaTickets());
     if (settings.store.respostasRapidas && respostasFixas) raiz.append(caixaRespostas());
 });
@@ -4811,23 +4829,43 @@ function PrintConferido({ message }: { message: any; }) {
 
 /* ================= CSS ================= */
 const CSS = `
-#pm-raiz { position: fixed; top: 80px; right: 20px; z-index: 9999; width: 236px; display: flex; flex-direction: column; gap: 8px; font-family: var(--font-primary, sans-serif); }
-.pm-novo, .pm-caixa { background: #1c1729; color: #f4f1fa; border-radius: 12px; box-shadow: 0 6px 20px #0007; }
+#pm-raiz { position: fixed; top: 80px; right: 20px; z-index: 9999; width: 272px; display: flex; flex-direction: column; gap: 8px; font-family: var(--font-primary, sans-serif); }
+.pm-novo, .pm-caixa { background: #0e0e10; color: #f4f4f5; border: 1px solid #ffffff17; border-radius: 12px; box-shadow: 0 10px 28px #0009; }
 .pm-caixa { padding: 8px 10px; }
-.pm-novo { overflow: hidden; font-size: 12.5px; line-height: 1.3; }
+.pm-novo { font-size: 12.5px; line-height: 1.3; padding: 9px 9px 7px; }
 .pm-novo button { font: inherit; color: inherit; cursor: pointer; border: 0; background: none; padding: 0; }
-.pm-novo .pm-abas { padding: 4px 4px 0; margin: 0; align-items: stretch; font-weight: 600; font-size: inherit; }
-.pm-novo .pm-aba { flex: 1; border-radius: 8px 8px 0 0; padding: 6px 2px; color: #aea4c4; cursor: inherit; } .pm-novo .pm-aba[aria-selected=true] { background: #272038; color: #fff; }
-.pm-aba b { color: var(--c); margin-left: 3px; } .pm-aba .pm-zero { color: #6c6185; }
-.pm-novo .pm-mini { width: 19px; color: #aea4c4; } .pm-novo .pm-mini:hover { color: #fff; }
-.pm-mais { display: flex; justify-content: space-between; background: #272038; padding: 6px 12px 2px; font-size: 11.5px; color: #c9b8ff; } .pm-novo .pm-mais button:hover { color: #fff; }
-.pm-linhas { background: #272038; padding: 4px; max-height: 260px; overflow-y: auto; scrollbar-width: thin; }
-.pm-novo .pm-ln { width: 100%; display: grid; grid-template-columns: 38px minmax(0, 1fr) auto; gap: 8px; align-items: center; text-align: left; padding: 6px 8px; border-radius: 7px; } .pm-novo .pm-ln:hover { background: #ffffff0a; }
-.pm-ln b { font-variant-numeric: tabular-nums; } .pm-ln span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .pm-ln i { font-style: normal; color: var(--c); }
-.pm-ln-aberta { background: #382f4f; border-radius: 8px; margin: 2px 0; padding-bottom: 7px; } .pm-ln-txt { padding: 0 8px 6px; font-size: 11.5px; color: #c3bad6; overflow-wrap: anywhere; }
-.pm-acoes { display: flex; gap: 4px; padding: 0 7px; } .pm-novo .pm-acoes button { background: #4b4067; border-radius: 6px; padding: 5px 6px; font-weight: 600; white-space: nowrap; } .pm-novo .pm-acoes button:hover { background: #5b4e7c; }
-.pm-novo .pm-acoes .pm-pri { flex: 1; background: #a78bfa; color: #1b1230; } .pm-novo .pm-acoes .pm-pri:hover { background: #bba6fb; } .pm-novo .pm-acoes .pm-verde { background: #46d98b; color: #05210f; } .pm-novo .pm-acoes .pm-verde:hover { background: #6be5a4; }
-.pm-nada { padding: 12px; text-align: center; color: #aea4c4; }
+.pm-novo .pm-topo { justify-content: flex-start; gap: 7px; margin: 0; font-size: 13px; }
+.pm-novo .pm-topo > span { flex: 1; }
+.pm-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--c, #fff); flex: none; }
+.pm-n { min-width: 19px; height: 19px; padding: 0 6px; border-radius: 99px; border: 1px solid #ffffff2e; display: inline-grid; place-items: center; font-size: 10.5px; color: #9a9aa3; }
+.pm-novo .pm-ic { min-width: 22px; height: 22px; border-radius: 6px; color: #9a9aa3; display: inline-grid; place-items: center; }
+.pm-novo .pm-ic:hover, .pm-novo .pm-ic.pm-on { background: #ffffff12; color: #fff; }
+.pm-novo .pm-ic.pm-txt { padding: 0 6px; font-size: 11.5px; }
+.pm-emdia { padding: 6px 8px 6px 11px; border-radius: 99px; width: max-content; align-self: flex-end; color: #9a9aa3; }
+.pm-emdia .pm-topo { --c: #46d98b; font-size: 12px; font-weight: 600; }
+.pm-sec { margin-top: 8px; padding-top: 8px; border-top: 1px solid #ffffff17; }
+.pm-sec-tit { display: flex; align-items: center; gap: 7px; font-weight: 700; font-size: 12.5px; padding: 0 2px; }
+.pm-sec-tit span { flex: 1; }
+.pm-linhas { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; margin-top: 5px; max-height: 172px; overflow-y: auto; scrollbar-width: thin; }
+.pm-ln { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: center; padding: 5px 6px 5px 9px; border-radius: 8px; position: relative; }
+.pm-ln::before { content: ""; position: absolute; left: 1px; top: 8px; bottom: 8px; width: 2px; border-radius: 2px; background: var(--u); }
+.pm-ln:hover { background: #ffffff0a; }
+.pm-ln-info { min-width: 0; }
+.pm-ln-l1 { display: flex; gap: 6px; align-items: baseline; font-weight: 600; }
+.pm-ln-l1 b { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pm-ln-l1 span, .pm-ln-l2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pm-ln-l2 { font-size: 11px; color: #6b6b75; margin-top: 1px; }
+.pm-ln-l2 em { font-style: normal; font-weight: 600; color: var(--u); }
+.pm-ln-bts { display: flex; gap: 3px; align-items: center; }
+.pm-novo .pm-b { height: 22px; padding: 0 7px; border-radius: 6px; border: 1px solid #ffffff2e; font-size: 11px; font-weight: 700; white-space: nowrap; }
+.pm-novo .pm-b:hover { background: #ffffff10; border-color: #ffffff55; }
+.pm-novo .pm-b.pm-quad { width: 22px; padding: 0; color: #9a9aa3; }
+.pm-novo .pm-b.pm-pri { background: #fff; color: #000; border-color: #fff; }
+.pm-novo .pm-b.pm-pri:hover { background: #e4e4e7; }
+.pm-ln .pm-extra { display: none; }
+.pm-ln:hover .pm-extra { display: inline-block; }
+.pm-rodape { display: flex; align-items: center; gap: 2px; margin-top: 7px; padding-top: 6px; border-top: 1px solid #ffffff17; }
+.pm-rodape .pm-esp { flex: 1; }
 .pm-topo { display: flex; justify-content: space-between; align-items: center; font-weight: 700; font-size: 13px; margin-bottom: 6px; cursor: grab; user-select: none; }
 .pm-arrastando, .pm-arrastando * { cursor: grabbing !important; }
 .pm-arrastando { opacity: .85; }
