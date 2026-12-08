@@ -5449,7 +5449,9 @@ export default definePlugin({
     async start() {
         pluginAqui = this;
         estiloKey = el("style") as HTMLStyleElement;
-        estiloKey.textContent = KEY_CSS;
+        // KEY_CSS: a caixinha da key. CARTEIRA_CSS: a janela de conectar a carteira precisa existir
+        // ANTES do painel ligar (conta que já tem carteira conecta primeiro, aí libera a key).
+        estiloKey.textContent = KEY_CSS + CARTEIRA_CSS;
         document.head.append(estiloKey);
         await conferirLicenca().catch(e => log("erro ao conferir a key", e));
         relogioLicenca = setInterval(() => conferirLicenca().catch(e => log("erro ao conferir a key", e)), 5 * 60_000);
