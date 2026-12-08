@@ -21,6 +21,10 @@ export interface AmbienteConfig {
     mudarEtiqueta?(tipo: string, x: { off?: boolean; nome?: string; }): void;
     /** o que hoje é por org, por canal ou por lista (vitória, W.O., sala, regras, filas vigiadas...) */
     extras?(): SecaoExtra[];
+    /** link do vídeo-tutorial desta seção (ou undefined se não tiver) */
+    tutorial?(secao: string): string | undefined;
+    /** abrir um link por fora (no Discord usa o openExternal; no navegador, window.open) */
+    abrirLink?(url: string): void;
 }
 
 export type CampoExtra =
@@ -39,6 +43,12 @@ export const TEMAS: [string, string][] = [
 ];
 
 const corOk = (c: unknown) => typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c.trim());
+
+/** é uma lista separada por vírgula? (vira chips). Fora: cor, "por org" (tem =) e texto sem vírgula nenhuma */
+const ehLista = (o: OpcaoConfig) => {
+    const v = String(o.valor ?? ""), p = String(o.padrao ?? "");
+    return !corOk(v) && !corOk(p) && !v.includes("=") && !p.includes("=") && (v.includes(",") || p.includes(","));
+};
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", ...filhos: (Node | string | null | undefined | false)[]) {
     const e = document.createElement(tag);
@@ -68,6 +78,40 @@ const iconeSecao = (t: string): string => {
     if (/aviso|alerta|sirene/.test(s)) return "🔔";
     return "⚙️";
 };
+
+/** campo de lista como "chips": cada item é uma etiqueta com ×, e um campo pra adicionar */
+function campoChips(valor: string, salvar: (v: string) => void, aria: string) {
+    const termos = valor.split(",").map(t => t.trim()).filter(Boolean);
+    const cont = el("div", "pmcfg-chips");
+    const add = el("input", "pmcfg-chip-add");
+    add.placeholder = "+ adicionar";
+    add.setAttribute("aria-label", aria || "Adicionar item");
+    const salva = () => salvar(termos.join(","));
+    const render = () => {
+        cont.replaceChildren(...termos.map((t, i) => {
+            const chip = el("span", "pmcfg-chip", el("span", "pmcfg-chip-tx", t));
+            const bx = el("button", "pmcfg-chip-x", "×");
+            bx.title = "Remover";
+            bx.setAttribute("aria-label", `Remover ${t}`);
+            bx.onclick = () => { termos.splice(i, 1); render(); salva(); add.focus(); };
+            chip.append(bx);
+            return chip;
+        }), add);
+    };
+    const addTermo = (bruto: string) => {
+        let mudou = false;
+        for (const t of bruto.split(",").map(x => x.trim()).filter(Boolean))
+            if (!termos.some(x => x.toLowerCase() === t.toLowerCase())) { termos.push(t); mudou = true; }
+        if (mudou) { render(); salva(); }
+    };
+    add.onkeydown = ev => {
+        if (ev.key === "Enter" || ev.key === ",") { ev.preventDefault(); addTermo(add.value); add.value = ""; }
+        else if (ev.key === "Backspace" && !add.value && termos.length) { termos.pop(); render(); salva(); }
+    };
+    add.onblur = () => { if (add.value.trim()) { addTermo(add.value); add.value = ""; } };
+    render();
+    return cont;
+}
 
 export function abrirConfig(amb: AmbienteConfig) {
     document.querySelector(".pmcfg-fundo")?.remove();
@@ -141,6 +185,8 @@ export function abrirConfig(amb: AmbienteConfig) {
             c.oninput = () => { h.value = c.value; amb.mudar(o.chave, c.value); };
             h.onchange = () => { if (corOk(h.value)) { c.value = h.value; amb.mudar(o.chave, h.value.trim()); } };
             campo = el("div", "pmcfg-linha", c, h);
+        } else if (o.tipo === "texto" && ehLista(o)) {
+            campo = campoChips(String(o.valor ?? ""), v => amb.mudar(o.chave, v), o.descricao);
         } else {
             const longo = o.tipo === "texto" && (String(o.valor ?? "").length > 40 || String(o.valor ?? "").includes("\n"));
             const i = longo ? el("textarea", "pmcfg-in pmcfg-area") : el("input", "pmcfg-in");
@@ -273,7 +319,15 @@ export function abrirConfig(amb: AmbienteConfig) {
 
         // painel: cada seção numa "aba" (uma aparece por vez)
         body.replaceChildren(...secoes.map(([t, itens], i) => {
-            const sec = el("div", "pmcfg-sec", el("div", "pmcfg-sec-tit", el("span", "pmcfg-sec-ic", iconeSecao(t)), t), ...itens.filter((x): x is HTMLElement => !!x));
+            const tit = el("div", "pmcfg-sec-tit", el("span", "pmcfg-sec-ic", iconeSecao(t)), el("span", "pmcfg-sec-tx", t));
+            const url = amb.tutorial?.(t);
+            if (url) {
+                const vt = el("button", "pmcfg-vt", "🎥 Ver tutorial");
+                vt.title = "Abrir o vídeo deste assunto";
+                vt.onclick = () => (amb.abrirLink ? amb.abrirLink(url) : window.open(url, "_blank"));
+                tit.append(vt);
+            }
+            const sec = el("div", "pmcfg-sec", tit, ...itens.filter((x): x is HTMLElement => !!x));
             sec.dataset.secao = String(i);
             return sec;
         }), nada);
@@ -421,4 +475,16 @@ export const CONFIG_CSS = `
 .pmcfg-bt-perigo { background: #3a1f24; color: #ffb4b4; }
 .pmcfg-bt-perigo:hover { background: #4d242b; }
 .pmcfg-card select.pmcfg-in { padding: 5px 6px; }
+.pmcfg-sec-tit .pmcfg-sec-tx { min-width: 0; }
+.pmcfg-vt { margin-left: auto; flex: none; display: inline-flex; align-items: center; gap: 6px; background: color-mix(in srgb, var(--pmcfg-acc) 20%, #1b1d24); color: #fff; border: 1px solid color-mix(in srgb, var(--pmcfg-acc) 55%, transparent); border-radius: 99px; padding: 7px 14px; font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
+.pmcfg-vt:hover { background: color-mix(in srgb, var(--pmcfg-acc) 38%, #1b1d24); }
+.pmcfg-sec.pmcfg-sec-busca .pmcfg-vt { font-size: 11px; padding: 4px 9px; }
+.pmcfg-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; flex: 1; min-width: 0; }
+.pmcfg-chip { display: inline-flex; align-items: center; gap: 5px; background: color-mix(in srgb, var(--pmcfg-acc) 16%, #23242b); border: 1px solid color-mix(in srgb, var(--pmcfg-acc) 32%, #2d2f35); color: #eceef2; border-radius: 8px; padding: 4px 4px 4px 10px; font-size: 13px; font-weight: 600; line-height: 1.4; }
+.pmcfg-chip-tx { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pmcfg-chip-x { background: #ffffff14; border: 0; color: #cfd3da; width: 18px; height: 18px; border-radius: 6px; font-size: 14px; line-height: 1; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.pmcfg-chip-x:hover { background: #f2555533; color: #ffb4b4; }
+.pmcfg-chip-add { background: #0e0f13; color: #e8eaed; border: 1px dashed #3a3d46; border-radius: 8px; padding: 5px 10px; font: inherit; font-size: 13px; outline: none; width: 130px; min-width: 110px; }
+.pmcfg-chip-add:focus { border-style: solid; border-color: var(--pmcfg-acc); }
+.pmcfg-campo > .pmcfg-chips { justify-content: flex-start; }
 `;

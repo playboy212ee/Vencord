@@ -3202,6 +3202,24 @@ const licoesCache: Record<string, LicaoIA[] | null> = {}; // org -> correções 
 const rascunhoEnsinar = { sit: "", como: "", onde: "org" };
 let cfgAberta: { redesenhar(): void; } | null = null;
 
+const TUTORIAL_BASE = "https://carteiramediador.shardweb.app/tutorial";
+/** qual trecho do vídeo abre em cada seção do .config (pelo título da seção) */
+function segDaSecao(t: string): string {
+    const s = t.toLowerCase();
+    if (/cor/.test(s)) return "cor";
+    if (/etiqueta/.test(s)) return "etiquetas";
+    if (/sirene|aviso|alerta/.test(s)) return "avisos";
+    if (/an[aá]lise|meet/.test(s)) return "analise";
+    if (/\bia\b|relat|intelig/.test(s)) return "ia";
+    if (/r[aá]pid|resposta|frase|atalho/.test(s)) return "rapidas";
+    if (/prazo|tempo/.test(s)) return "prazo";
+    if (/palavra|marca|d[uú]vida|reembolso|round/.test(s)) return "palavras";
+    if (/carteira|pix|pagar/.test(s)) return "carteira";
+    if (/sincron|sync|outros pcs|site/.test(s)) return "sync";
+    if (/org|servidor|vit[oó]ria|w\.?o|sala|regra|fila|partida|jogo/.test(s)) return "config";
+    return ""; // sem trecho específico: abre o guia completo com o menu
+}
+
 function abrirConfigPainel(canalAtual?: string) {
     const def = settings.def as Record<string, any>, store = settings.store as Record<string, any>;
     // correções da IA desta org: busca no servidor e redesenha quando chegar
@@ -3232,7 +3250,9 @@ function abrirConfigPainel(canalAtual?: string) {
             store.etiquetasCfg = JSON.stringify(cfg);
             atualizar();
         },
-        extras: () => extrasDoConfig(canalAtual)
+        extras: () => extrasDoConfig(canalAtual),
+        tutorial: secao => `${TUTORIAL_BASE}?seg=${encodeURIComponent(segDaSecao(secao))}`,
+        abrirLink: url => { try { VencordNative.native.openExternal(url); } catch (e) { log("erro ao abrir tutorial", e); } }
     });
 }
 
