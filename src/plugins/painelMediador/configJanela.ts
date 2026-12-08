@@ -50,6 +50,25 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", ...filhos: 
 /** nome da opção para mostrar: "corPagar" -> "Cor pagar" (a descrição é o principal) */
 const nomeBonito = (k: string) => k.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, c => c.toUpperCase()).toLowerCase().replace(/^./, c => c.toUpperCase());
 
+/** ícone de cada parte do menu (combina com o título da seção) */
+const iconeSecao = (t: string): string => {
+    const s = t.toLowerCase();
+    if (/cor/.test(s)) return "🎨";
+    if (/etiqueta/.test(s)) return "🏷️";
+    if (/liga|desliga/.test(s)) return "🔛";
+    if (/texto|palavra|n[uú]mero/.test(s)) return "✏️";
+    if (/\bia\b|intelig/.test(s)) return "🤖";
+    if (/vit[oó]ria|w\.?o|resultado/.test(s)) return "🏆";
+    if (/emoji/.test(s)) return "😀";
+    if (/regra/.test(s)) return "📜";
+    if (/sala|partida|jogo/.test(s)) return "🎮";
+    if (/fila|vigiad/.test(s)) return "📋";
+    if (/org|servidor/.test(s)) return "🏠";
+    if (/prazo|tempo/.test(s)) return "⏱️";
+    if (/aviso|alerta|sirene/.test(s)) return "🔔";
+    return "⚙️";
+};
+
 export function abrirConfig(amb: AmbienteConfig) {
     document.querySelector(".pmcfg-fundo")?.remove();
     const fundo = el("div", "pmcfg-fundo");
@@ -63,9 +82,13 @@ export function abrirConfig(amb: AmbienteConfig) {
     const x = el("button", "pmcfg-x", "✕");
     x.title = "Fechar (Esc)";
     x.onclick = fechar;
-    card.append(el("div", "pmcfg-topo", el("div", "", el("div", "pmcfg-tit", "Configurar o painel"), el("div", "pmcfg-sub", "Tudo salva sozinho na hora. Digite .config em qualquer canal para abrir de novo.")), x));
+    const busca = el("input", "pmcfg-in pmcfg-busca");
+    busca.placeholder = "Procurar opção (ex: cor, pix, vitória, alerta…)";
+    card.append(el("div", "pmcfg-topo",
+        el("div", "pmcfg-marca", el("span", "pmcfg-logo", "🛡️"), el("div", "", el("div", "pmcfg-tit", "Configurar o painel"), el("div", "pmcfg-sub", "Tudo salva sozinho na hora · digite .config pra abrir"))),
+        el("div", "pmcfg-topo-dir", busca, x)));
 
-    /* ---------- tema ---------- */
+    /* ---------- tema (vai dentro da aba Cores) ---------- */
     const livre = el("input", "pmcfg-cor");
     livre.type = "color";
     livre.title = "Escolher qualquer cor";
@@ -89,14 +112,12 @@ export function abrirConfig(amb: AmbienteConfig) {
     }
     livre.oninput = () => aplicar(livre.value);
     hex.onchange = () => { const v = hex.value.trim(); aplicar(!v ? "" : v.startsWith("#") ? v : "#" + v); };
-    card.append(el("div", "pmcfg-bloco", el("div", "pmcfg-h", "Cor do painel"), amostras, el("div", "pmcfg-linha", livre, hex, el("span", "pmcfg-sub", "ou escolha qualquer cor"))));
+    const blocoTema = () => el("div", "pmcfg-bloco", el("div", "pmcfg-h", "Cor do painel"), amostras, el("div", "pmcfg-linha", livre, hex, el("span", "pmcfg-sub", "ou escolha qualquer cor")));
 
-    /* ---------- busca + opções ---------- */
-    const busca = el("input", "pmcfg-in pmcfg-busca");
-    busca.placeholder = "Procurar opção (ex: cor, pix, vitória, alerta…)";
-    const lista = el("div", "pmcfg-lista");
-    const nav = el("div", "pmcfg-nav");
-    card.append(busca, nav, lista);
+    /* ---------- menu lateral + painel ---------- */
+    const side = el("div", "pmcfg-side");
+    const body = el("div", "pmcfg-body");
+    card.append(el("div", "pmcfg-main", side, body));
 
     const linha = (o: OpcaoConfig) => {
         const nome = el("div", "pmcfg-nome", o.descricao || nomeBonito(o.chave));
@@ -222,45 +243,70 @@ export function abrirConfig(amb: AmbienteConfig) {
         return l;
     };
 
+    let ativa = 0;
+    const nada = el("div", "pmcfg-nada", "Nenhuma opção com esse nome.");
+
     function desenhar() {
-        const topo = lista.scrollTop;
         const ops = amb.opcoes();
         const cores = ops.filter(o => /^cor/i.test(o.chave)), resto = ops.filter(o => !/^cor/i.test(o.chave));
         const liga = resto.filter(o => o.tipo === "bool"), campos = resto.filter(o => o.tipo !== "bool");
         const etqs = amb.etiquetas?.() ?? [];
         const extras = amb.extras?.() ?? [];
         const secoes: [string, (HTMLElement | null)[]][] = [
+            ["Cor do painel", [blocoTema(), ...cores.length ? [el("div", "pmcfg-h", "Cores das etiquetas"), ...cores.map(linha)] : []]],
             ...extras.map(sx => [sx.titulo, [
                 sx.ajuda ? el("div", "pmcfg-ajuda", sx.ajuda) : null,
                 ...sx.linhas.length ? sx.linhas.map(linhaExtra) : [el("div", "pmcfg-ajuda", sx.vazio ?? "Nada aqui ainda.")]
             ]] as [string, (HTMLElement | null)[]]),
-            ...etqs.length ? [["Etiquetas: esconder e renomear", etqs.map(linhaEtiqueta)] as [string, HTMLElement[]]] : [],
+            ...etqs.length ? [["Etiquetas", etqs.map(linhaEtiqueta)] as [string, HTMLElement[]]] : [],
             ["Liga / desliga", liga.map(linha)],
-            ["Textos, palavras e números", campos.map(linha)],
-            ...cores.length ? [["Cores das etiquetas", cores.map(linha)] as [string, HTMLElement[]]] : []
+            ["Textos e números", campos.map(linha)]
         ];
-        // atalhos para pular direto para cada parte
-        nav.replaceChildren(...secoes.map(([t], i) => {
-            const b = el("button", "pmcfg-pular", t.replace(/:.*/, ""));
-            b.onclick = () => { busca.value = ""; filtrar(); lista.querySelector<HTMLElement>(`[data-secao="${i}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" }); };
+        if (ativa >= secoes.length) ativa = 0;
+
+        // menu lateral
+        side.replaceChildren(...secoes.map(([t], i) => {
+            const b = el("button", "pmcfg-item", el("span", "pmcfg-item-ic", iconeSecao(t)), el("span", "pmcfg-item-tx", t));
+            b.onclick = () => { ativa = i; busca.value = ""; aplicarVista(); body.scrollTop = 0; };
             return b;
         }));
-        lista.replaceChildren(...secoes.flatMap(([t, itens], i) => {
-            const h = el("div", "pmcfg-h", t);
-            h.dataset.secao = String(i);
-            return [h, ...itens.filter((x): x is HTMLElement => !!x)];
-        }), el("div", "pmcfg-nada", "Nenhuma opção com esse nome."));
-        filtrar();
-        lista.scrollTop = topo;
+
+        // painel: cada seção numa "aba" (uma aparece por vez)
+        body.replaceChildren(...secoes.map(([t, itens], i) => {
+            const sec = el("div", "pmcfg-sec", el("div", "pmcfg-sec-tit", el("span", "pmcfg-sec-ic", iconeSecao(t)), t), ...itens.filter((x): x is HTMLElement => !!x));
+            sec.dataset.secao = String(i);
+            return sec;
+        }), nada);
+        aplicarVista();
     }
-    function filtrar() {
+
+    function aplicarVista() {
         const q = busca.value.trim().toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+        const secs = [...body.querySelectorAll<HTMLElement>(".pmcfg-sec")];
+        const itens = side.querySelectorAll<HTMLElement>(".pmcfg-item");
         let achou = 0;
-        lista.querySelectorAll<HTMLElement>(".pmcfg-op").forEach(l => { const v = !q || l.dataset.busca!.includes(q); l.hidden = !v; if (v) achou++; });
-        lista.querySelectorAll<HTMLElement>(".pmcfg-h, .pmcfg-ajuda").forEach(h => { h.hidden = !!q; });
-        (lista.querySelector(".pmcfg-nada") as HTMLElement).hidden = achou > 0;
+        if (q) {
+            // busca: mostra todas as abas, só as opções que batem
+            secs.forEach(sec => {
+                let vis = 0;
+                sec.querySelectorAll<HTMLElement>(".pmcfg-op").forEach(op => { const v = op.dataset.busca!.includes(q); op.hidden = !v; if (v) { vis++; achou++; } });
+                sec.hidden = vis === 0;
+                sec.classList.add("pmcfg-sec-busca");
+            });
+            itens.forEach(b => b.classList.remove("pmcfg-on"));
+        } else {
+            // normal: só a aba ativa, com tudo visível
+            secs.forEach((sec, i) => {
+                sec.hidden = i !== ativa;
+                sec.classList.remove("pmcfg-sec-busca");
+                sec.querySelectorAll<HTMLElement>(".pmcfg-op").forEach(op => { op.hidden = false; });
+            });
+            itens.forEach((b, i) => b.classList.toggle("pmcfg-on", i === ativa));
+            achou = 1;
+        }
+        nada.hidden = achou > 0;
     }
-    busca.oninput = filtrar;
+    busca.oninput = aplicarVista;
 
     marcar();
     desenhar();
@@ -293,47 +339,59 @@ export function perguntarEntendeu(texto: string): Promise<boolean> {
 }
 
 export const CONFIG_CSS = `
-.pmcfg-fundo { position: fixed; inset: 0; z-index: 10050; background: rgb(0 0 0 / .55); display: flex; align-items: center; justify-content: center; font-family: var(--font-primary, "gg sans", sans-serif); }
-.pmcfg-card { --pmcfg-acc: #a78bfa; width: min(640px, calc(100vw - 32px)); max-height: min(86vh, 820px); display: flex; flex-direction: column; gap: 12px;
-  background: color-mix(in srgb, var(--pmcfg-acc) 7%, #16141c); color: #f2f0f7; border: 1px solid color-mix(in srgb, var(--pmcfg-acc) 35%, transparent);
-  border-radius: 14px; padding: 18px 18px 12px; box-shadow: 0 24px 70px rgb(0 0 0 / .6); }
-.pmcfg-topo { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
-.pmcfg-tit { font-size: 18px; font-weight: 800; color: color-mix(in srgb, var(--pmcfg-acc) 55%, #fff); }
-.pmcfg-sub { font-size: 12px; color: #a49eb5; }
-.pmcfg-x { background: none; border: 0; color: #a49eb5; font-size: 16px; cursor: pointer; padding: 2px 6px; border-radius: 6px; }
-.pmcfg-x:hover { color: #fff; background: #ffffff14; }
-.pmcfg-bloco { display: flex; flex-direction: column; gap: 8px; }
-.pmcfg-h { font-size: 11px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: color-mix(in srgb, var(--pmcfg-acc) 70%, #fff); margin: 10px 0 2px; }
+.pmcfg-fundo { position: fixed; inset: 0; z-index: 10050; background: rgb(0 0 0 / .6); display: flex; align-items: center; justify-content: center; font-family: var(--font-primary, "gg sans", sans-serif); }
+.pmcfg-card { --pmcfg-acc: #a78bfa; width: min(940px, calc(100vw - 28px)); height: min(88vh, 860px); display: flex; flex-direction: column; gap: 0;
+  background: #121318; color: #e8eaed; border: 1px solid #2d2f35; border-radius: 18px; overflow: hidden; box-shadow: 0 30px 90px rgb(0 0 0 / .6); }
+.pmcfg-topo { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 16px 18px; border-bottom: 1px solid #2d2f35; background: #16171c; }
+.pmcfg-marca { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.pmcfg-logo { width: 42px; height: 42px; border-radius: 11px; background: linear-gradient(135deg, var(--pmcfg-acc), color-mix(in srgb, var(--pmcfg-acc) 55%, #000)); display: flex; align-items: center; justify-content: center; font-size: 22px; flex: none; }
+.pmcfg-tit { font-size: 18px; font-weight: 800; letter-spacing: -.01em; color: #fff; }
+.pmcfg-sub { font-size: 12px; color: #8b9098; }
+.pmcfg-topo-dir { display: flex; align-items: center; gap: 10px; flex: none; }
+.pmcfg-x { background: #20222a; border: 1px solid #2d2f35; color: #b4b9c2; font-size: 16px; cursor: pointer; padding: 6px 10px; border-radius: 9px; }
+.pmcfg-x:hover { color: #fff; background: #2a2d36; }
+.pmcfg-main { display: flex; min-height: 0; flex: 1; }
+.pmcfg-side { width: 244px; flex: none; overflow-y: auto; padding: 12px 10px; border-right: 1px solid #2d2f35; background: #141519; display: flex; flex-direction: column; gap: 3px; }
+.pmcfg-item { display: flex; align-items: center; gap: 11px; width: 100%; text-align: left; background: none; border: 0; border-radius: 11px; padding: 11px 13px; font: inherit; font-size: 14.5px; font-weight: 700; color: #aab0ba; cursor: pointer; }
+.pmcfg-item:hover { background: #1f2027; color: #e8eaed; }
+.pmcfg-item.pmcfg-on { background: color-mix(in srgb, var(--pmcfg-acc) 16%, transparent); color: color-mix(in srgb, var(--pmcfg-acc) 60%, #fff); }
+.pmcfg-item-ic { font-size: 18px; width: 24px; text-align: center; flex: none; }
+.pmcfg-item-tx { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pmcfg-body { flex: 1; min-width: 0; overflow-y: auto; padding: 24px 28px 30px; }
+.pmcfg-sec-tit { display: flex; align-items: center; gap: 12px; font-size: 24px; font-weight: 800; letter-spacing: -.02em; margin: 0 0 18px; }
+.pmcfg-sec-ic { font-size: 24px; }
+.pmcfg-sec.pmcfg-sec-busca .pmcfg-sec-tit { font-size: 16px; color: #8b9098; margin: 14px 0 8px; }
+.pmcfg-bloco { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
+.pmcfg-h { font-size: 12px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: #8b9098; margin: 18px 0 6px; }
 .pmcfg-bloco .pmcfg-h { margin-top: 0; }
-.pmcfg-temas { display: flex; flex-wrap: wrap; gap: 6px; }
-.pmcfg-tema { display: inline-flex; align-items: center; gap: 6px; background: #ffffff0d; color: #e9e6f2; border: 1px solid #ffffff1a; border-radius: 99px; padding: 4px 10px 4px 5px; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
-.pmcfg-tema:hover { background: #ffffff18; }
+.pmcfg-temas { display: flex; flex-wrap: wrap; gap: 7px; }
+.pmcfg-tema { display: inline-flex; align-items: center; gap: 7px; background: #1f2027; color: #e8eaed; border: 1px solid #2d2f35; border-radius: 99px; padding: 6px 13px 6px 7px; font: inherit; font-size: 13.5px; font-weight: 600; cursor: pointer; }
+.pmcfg-tema:hover { background: #262830; }
 .pmcfg-tema.pmcfg-sel { border-color: var(--pmcfg-acc); box-shadow: 0 0 0 1px var(--pmcfg-acc) inset; }
-.pmcfg-bola { width: 16px; height: 16px; border-radius: 50%; box-shadow: 0 0 0 2px #0005 inset; }
-.pmcfg-linha { display: flex; align-items: center; gap: 8px; }
-.pmcfg-in { background: #0e0d12; color: #f2f0f7; border: 1px solid #ffffff1f; border-radius: 8px; padding: 6px 9px; font: inherit; font-size: 13px; outline: none; min-width: 0; }
+.pmcfg-bola { width: 18px; height: 18px; border-radius: 50%; box-shadow: 0 0 0 2px #0005 inset; }
+.pmcfg-linha { display: flex; align-items: center; gap: 9px; }
+.pmcfg-in { background: #0e0f13; color: #e8eaed; border: 1px solid #2d2f35; border-radius: 10px; padding: 9px 12px; font: inherit; font-size: 14px; outline: none; min-width: 0; }
 .pmcfg-in:focus { border-color: var(--pmcfg-acc); }
-.pmcfg-hex { width: 92px; font-family: ui-monospace, Consolas, monospace; }
-.pmcfg-busca { width: 100%; box-sizing: border-box; padding: 8px 11px; }
-.pmcfg-area { width: 100%; min-height: 54px; resize: vertical; box-sizing: border-box; }
-.pmcfg-cor { width: 34px; height: 30px; padding: 0; border: 1px solid #ffffff1f; border-radius: 8px; background: none; cursor: pointer; }
-.pmcfg-lista { overflow-y: auto; margin: 0 -6px; padding: 0 6px 4px; display: flex; flex-direction: column; gap: 2px; }
-.pmcfg-op { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 8px; border-radius: 8px; }
-.pmcfg-op:hover { background: #ffffff08; }
+.pmcfg-hex { width: 104px; font-family: ui-monospace, Consolas, monospace; }
+.pmcfg-busca { width: 300px; max-width: 42vw; box-sizing: border-box; padding: 9px 13px; }
+.pmcfg-area { width: 100%; min-height: 60px; resize: vertical; box-sizing: border-box; }
+.pmcfg-cor { width: 42px; height: 38px; padding: 0; border: 1px solid #2d2f35; border-radius: 10px; background: none; cursor: pointer; }
+.pmcfg-op { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 16px; border-radius: 13px; background: #191a1f; border: 1px solid #26282f; margin-bottom: 10px; }
+.pmcfg-op:hover { border-color: #34373f; }
 .pmcfg-op-larga { flex-wrap: wrap; }
 .pmcfg-op-larga .pmcfg-campo { flex: 1 1 220px; justify-content: flex-end; }
 .pmcfg-op-larga .pmcfg-campo > .pmcfg-in { flex: 1; }
 .pmcfg-info { min-width: 0; flex: 1 1 260px; }
-.pmcfg-nome { font-size: 13.5px; line-height: 1.3; }
-.pmcfg-chave { font-size: 11px; color: #7f7891; margin-top: 1px; }
-.pmcfg-campo { display: flex; align-items: center; gap: 6px; }
-.pmcfg-volta { background: none; border: 0; color: #7f7891; cursor: pointer; font-size: 14px; padding: 2px 4px; border-radius: 6px; }
+.pmcfg-nome { font-size: 15px; line-height: 1.35; font-weight: 600; }
+.pmcfg-chave { font-size: 12px; color: #7f8692; margin-top: 2px; }
+.pmcfg-campo { display: flex; align-items: center; gap: 8px; }
+.pmcfg-volta { background: none; border: 0; color: #7f8692; cursor: pointer; font-size: 16px; padding: 4px 6px; border-radius: 8px; }
 .pmcfg-volta:hover { color: #fff; background: #ffffff14; }
-.pmcfg-chave-liga { flex: none; width: 38px; height: 22px; border-radius: 99px; border: 0; background: #4e4a5a; position: relative; cursor: pointer; transition: background .15s; }
-.pmcfg-chave-liga::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: left .15s; }
-.pmcfg-chave-liga.pmcfg-on { background: var(--pmcfg-acc); }
-.pmcfg-chave-liga.pmcfg-on::after { left: 19px; }
-.pmcfg-nada { color: #a49eb5; font-size: 13px; padding: 14px 8px; }
+.pmcfg-chave-liga { flex: none; width: 52px; height: 30px; border-radius: 99px; border: 0; background: #40434c; position: relative; cursor: pointer; transition: background .15s; }
+.pmcfg-chave-liga::after { content: ""; position: absolute; top: 4px; left: 4px; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: left .15s; }
+.pmcfg-chave-liga.pmcfg-on { background: #23a55a; }
+.pmcfg-chave-liga.pmcfg-on::after { left: 26px; }
+.pmcfg-nada { color: #8b9098; font-size: 14px; padding: 18px 4px; }
 .pmcfg-card [hidden] { display: none !important; }
 .pmcfg-fundo-alto { z-index: 10080; }
 .pmcfg-emj-caixa { position: relative; }
@@ -354,9 +412,6 @@ export const CONFIG_CSS = `
 .pmcfg-etq-off { opacity: .35; text-decoration: line-through; }
 .pmcfg-etq-nome { width: 150px; flex: 0 1 150px !important; }
 .pmcfg-in:disabled { opacity: .4; }
-.pmcfg-nav { display: flex; flex-wrap: wrap; gap: 4px; margin-top: -4px; }
-.pmcfg-pular { background: none; border: 1px solid #ffffff1a; color: #c9c4d6; border-radius: 99px; padding: 2px 9px; font: inherit; font-size: 11.5px; cursor: pointer; }
-.pmcfg-pular:hover { border-color: var(--pmcfg-acc); color: #fff; }
 .pmcfg-ajuda { font-size: 12px; color: #a49eb5; padding: 0 8px 4px; }
 .pmcfg-campo-extra { flex-wrap: wrap; }
 .pmcfg-curto { width: 110px; }
